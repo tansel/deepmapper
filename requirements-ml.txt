@@ -11,3 +11,6 @@ captum>=0.6         # CNN attribution (Integrated Gradients, Saliency, Occlusion
 vit-pytorch>=1.6    # CCT (Compact Convolutional Transformer), top ViT pick
 scikit-learn>=1.2   # metrics / splits for notebooks
 pandas>=1.5
+xgboost>=2.0        # gradient-boosted-tree baseline for bench/tabfm_headtohead.py
+#                     the macOS wheel needs the OpenMP runtime at import time:
+#                       conda install -c conda-forge llvm-openmp   (or: brew install libomp)
