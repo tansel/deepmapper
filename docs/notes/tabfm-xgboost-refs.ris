@@ -1,0 +1,50 @@
+TY  - COMP
+TI  - TabFM: A Zero-Shot Foundation Model for Tabular Data
+AU  - Google Research
+PY  - 2026
+PB  - Google Research
+ET  - Version 1.0.0 (tabfm-1.0.0-pytorch)
+UR  - https://github.com/google-research/tabfm
+N1  - Pretrained tabular foundation model; zero-shot classification and regression via in-context learning. Software release, not peer reviewed. Model weights: https://huggingface.co/google/tabfm-1.0.0-pytorch
+ER  -
+
+TY  - CPAPER
+TI  - XGBoost: A Scalable Tree Boosting System
+AU  - Chen, Tianqi
+AU  - Guestrin, Carlos
+T2  - Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining
+PB  - Association for Computing Machinery
+CY  - New York, NY, USA
+PY  - 2016
+SP  - 785
+EP  - 794
+SN  - 978-1-4503-4232-2
+DO  - 10.1145/2939672.2939785
+UR  - https://doi.org/10.1145/2939672.2939785
+ER  -
+
+TY  - JOUR
+TI  - Scikit-learn: Machine Learning in Python
+AU  - Pedregosa, Fabian
+AU  - Varoquaux, Gaël
+AU  - Gramfort, Alexandre
+AU  - Michel, Vincent
+AU  - Thirion, Bertrand
+AU  - Grisel, Olivier
+AU  - Blondel, Mathieu
+AU  - Prettenhofer, Peter
+AU  - Weiss, Ron
+AU  - Dubourg, Vincent
+AU  - Vanderplas, Jake
+AU  - Passos, Alexandre
+AU  - Cournapeau, David
+AU  - Brucher, Matthieu
+AU  - Perrot, Matthieu
+AU  - Duchesnay, Édouard
+T2  - Journal of Machine Learning Research
+VL  - 12
+PY  - 2011
+SP  - 2825
+EP  - 2830
+UR  - https://jmlr.org/papers/v12/pedregosa11a.html
+ER  -
