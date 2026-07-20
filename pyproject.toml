@@ -46,12 +46,15 @@ backbones = ["torchvision>=0.15", "timm>=0.9", "vit-pytorch>=1.6"]
 # de-novo-hybrid ingestion: recover transcripts absent from the reference and fold them in.
 # Python deps only; the external tools (hisat2, Trinity, salmon) install via bioconda, see README.
 denovo = ["biopython>=1.81", "pandas>=1.5"]
+# gradient-boosted-tree method for bench/tabfm_headtohead.py. The macOS wheel needs
+# the OpenMP runtime at import: conda install -c conda-forge llvm-openmp (or brew install libomp).
+xgboost = ["xgboost>=2.0"]
 dev = ["pytest>=7.0", "hypothesis>=6.0"]
 # documentation site (MkDocs Material + API reference from docstrings)
 docs = ["mkdocs-material>=9.5", "mkdocstrings[python]>=0.24"]
 # everything
 all = ["anndata>=0.9", "scanpy>=1.9", "torchvision>=0.15", "timm>=0.9", "vit-pytorch>=1.6",
-       "biopython>=1.81"]
+       "biopython>=1.81", "xgboost>=2.0"]
 
 [project.urls]
 Homepage = "https://github.com/tansel/deepmapper"
