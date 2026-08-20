@@ -23,9 +23,10 @@ never surface a feature that is individually weak, which is precisely the
 class this package exists to study. So `screen_k` defaults to None (no
 screen), and when it is set the result records it.
 
-Cost, measured on 3,600 x 62,710 sparse: about 40s per liblinear fit, so a
-50-resample stability run is roughly half an hour on one core, and scales
-down linearly with `screen_k`.
+Cost, measured on 3,600 x 62,710 sparse counts: a 30-resample stability run
+plus a full fit takes about 25 seconds on one core. liblinear on sparse input
+is far faster here than a dense-matrix estimate would suggest, so screening is
+not needed for data of this size.
 """
 from __future__ import annotations
 
