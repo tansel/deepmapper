@@ -11,6 +11,7 @@ Layers:
   backbones, CNN <-> ViT <-> autoencoder behind one build()       (torch-optional)
   attribution, per-pixel findings -> per-feature importances        (torch-optional)
   augment, minimal, layout-preserving augmentation policy
+  lasso, L1 selection for p >> n with stability selection   (needs sklearn)
   runner, the iterate-N-accumulate orchestrator (run())        (needs torch)
   config, DeepMapperConfig / BackboneSpec / AugmentConfig
 
