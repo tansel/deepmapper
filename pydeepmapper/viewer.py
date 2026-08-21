@@ -14,15 +14,16 @@ What it shows, and what each view is honest about:
   frames                   individual samples, played in sequence, so a pixel
                            that flickers is a gene that varies cell to cell
                            rather than one that shifted between classes
-  frame difference         what changed between one sample and the previous
-                           one, beside each class. Read it with care: in
-                           single-cell data most of what differs between two
-                           cells is dropout, a gene seen in one and not the
-                           next, so this panel is DENSER than the sample
-                           panel beside it and is mostly sampling noise. It
-                           is useful for spotting genes that swing hard from
-                           cell to cell, not for finding class differences,
-                           which is what the difference map is for.
+  pair difference          the two samples currently on screen, subtracted.
+                           Genes that agree go black; brightness is the size
+                           of the disagreement and the colour says which side
+                           is higher. Animating it is the point: a pixel that
+                           stays lit across many random pairings is a real
+                           between-class difference, while one that flickers
+                           is cell-to-cell variation or dropout. The mean
+                           difference map is the same quantity averaged over
+                           every sample, so the two should agree where the
+                           signal is real.
 
 The dimming control is the point of the thing: below a threshold on |delta|,
 pixels are pushed dark, so the ones that move stand out of a field of noise.
@@ -277,9 +278,8 @@ function load(d){
     'mixes each pixel with its spatial neighbours.';
   panesSpec = [
     {id:'a',  title:D.class_names[0]+' (samples, animating)', kind:'frames', which:'a'},
-    {id:'fa', title:D.class_names[0]+': change from previous sample', kind:'framediff', which:'a'},
     {id:'b',  title:D.class_names[1]+' (samples, animating)', kind:'frames', which:'b'},
-    {id:'fb', title:D.class_names[1]+': change from previous sample', kind:'framediff', which:'b'},
+    {id:'p',  title:'difference between these two samples (brightness = amount)', kind:'pairdiff'},
     {id:'d',  title:'difference  mean('+D.class_names[1]+') − mean('+D.class_names[0]+')', kind:'delta'},
     {id:'u',  title:'per-gene AUC (individual discrimination)', kind:'auc'},
   ];
@@ -324,16 +324,16 @@ function paint(){                                     // redraw offscreen images
     let src, isDiff = false;
     if (spec.kind==='frames'){
       const fr = activeFrames(spec.which); src = fr[frame % fr.length];
-    } else if (spec.kind==='framediff'){
-      // What changed between this sample and the one before it. Only genes
-      // that actually moved light up; everything steady goes black. This is
-      // cell-to-cell variation WITHIN a class, which is a different thing
-      // from the between-class difference map.
-      const fr = activeFrames(spec.which);
-      const cur = fr[frame % fr.length];
-      const prv = fr[(frame - 1 + fr.length) % fr.length];
-      if (!spec.buf || spec.buf.length !== P) spec.buf = new Uint8Array(P);
-      for (let i=0;i<P;i++) spec.buf[i] = Math.abs(cur[i] - prv[i]);
+    } else if (spec.kind==='pairdiff'){
+      // The two samples on screen right now, subtracted. Genes that agree go
+      // black; brightness is how far apart they are, and the colour says
+      // which side is higher. Watching it animate shows which pixels stay lit
+      // across many random pairings, which is the between-class signal, and
+      // which flicker, which is cell-to-cell variation and dropout.
+      const fa = activeFrames('a'), fb = activeFrames('b');
+      const ca = fa[frame % fa.length], cb = fb[frame % fb.length];
+      if (!spec.buf || spec.buf.length !== P) spec.buf = new Int16Array(P);
+      for (let i=0;i<P;i++) spec.buf[i] = cb[i] - ca[i];
       src = spec.buf; isDiff = true;
     } else src = spec.kind==='delta' ? delta : auc;
     for (let f=0; f<P; f++){
@@ -346,10 +346,10 @@ function paint(){                                     // redraw offscreen images
       } else if (spec.kind==='auc'){
         const m = 255*G(v/255); r=m; g=0.78*m; b=0.24*m;
       } else if (isDiff){
-        // scale hard: consecutive samples differ by little, so a linear ramp
-        // would render this panel empty
-        const m = 255*Math.pow(Math.min(1, v/40), 0.5);
-        r = 0.20*m; g = 0.95*m; b = 0.85*m;
+        // signed: same red/blue convention as the mean difference pane below,
+        // brightness proportional to how far apart the two samples are
+        const m = 255*G(Math.min(1, Math.abs(v)/60));
+        r = v>0 ? m : 0; g = 0.25*m; b = v<0 ? m : 0;
       } else { r=g=b=255*G(v/255); }
       const o = px*4;
       img.data[o]=r*dim; img.data[o+1]=g*dim; img.data[o+2]=b*dim; img.data[o+3]=255;
