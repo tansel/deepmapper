@@ -307,9 +307,15 @@ _HTML = r"""<!doctype html>
         grid-template-columns:repeat(auto-fill, minmax(316px, 1fr));
         align-items:start}
  .pane{background:#181818;border:1px solid #2c2c2c;border-radius:6px;padding:8px}
+ /* Exact pixels: 2.6em against an 11.5px font rounded to just under two
+    lines, so the second line was clipped halfway. 15px lines in a 34px box
+    fits two with room to spare. */
  .pane h2{font-size:11.5px;margin:0 0 6px;font-weight:600;color:#bbb;
-          height:2.6em;line-height:1.3em;overflow:hidden;display:-webkit-box;
+          height:34px;line-height:15px;overflow:hidden;display:-webkit-box;
           -webkit-line-clamp:2;-webkit-box-orient:vertical}
+ .pane .hd{display:flex;align-items:flex-start;gap:6px}
+ .pane .hd h2{flex:1}
+ .addvis{font-size:10px;padding:1px 5px;flex:none;margin-top:1px}
  canvas{display:block;image-rendering:pixelated;cursor:crosshair;background:#000}
  label{display:flex;gap:5px;align-items:center;color:#aaa;white-space:nowrap}
  input[type=range]{width:110px}
@@ -440,7 +446,10 @@ function buildPanes(){
   const host = document.getElementById('panes'); host.innerHTML='';
   for (const spec of panesSpec){
     const d = document.createElement('div'); d.className='pane';
-    d.innerHTML = '<h2>'+spec.title+'</h2>';
+    d.innerHTML = '<div class="hd"><h2>'+spec.title+'</h2>' +
+                  '<button class="addvis" title="add every gene visible and '+
+                  'above the dim threshold in this pane">+ visible</button></div>';
+    d.querySelector('.addvis').addEventListener('click', () => addVisible());
     const c = document.createElement('canvas');
     c.width = VIEW; c.height = VIEW;
     d.appendChild(c); host.appendChild(d);
@@ -581,6 +590,39 @@ function pick(e, id){
   const nm = names ? names[f] : ('feature '+f);
   if (!picks.some(p => p.name === nm)) picks.push({name:nm, idx:f, on:false});
   drawPicks();
+}
+function addVisible(cap = 400){
+  // Genes inside the current viewport AND above the dim threshold. Both
+  // conditions matter: without the viewport test, zooming would be pointless;
+  // without the threshold test, one click at 1x would add all 62,710.
+  const ord = orderFor(layout);
+  const byAuc = (layout === 'auc');
+  const metric = byAuc ? f => Math.abs(auc[f])/255
+                       : f => Math.abs(delta[f]-127.5)/127.5;
+  const cut = thr/100, sz = VIEW*view.scale;
+  const x0 = Math.max(0, Math.floor((-view.ox)/sz*S));
+  const x1 = Math.min(S-1, Math.ceil((VIEW-view.ox)/sz*S));
+  const y0 = Math.max(0, Math.floor((-view.oy)/sz*S));
+  const y1 = Math.min(S-1, Math.ceil((VIEW-view.oy)/sz*S));
+  const found = [];
+  for (let f=0; f<P; f++){
+    if (metric(f) < cut) continue;
+    const px = ord[f], gx = px % S, gy = (px / S) | 0;
+    if (gx < x0 || gx > x1 || gy < y0 || gy > y1) continue;
+    found.push(f);
+  }
+  found.sort((a,b) => metric(b) - metric(a));     // strongest first
+  const room = found.slice(0, cap);
+  let added = 0;
+  for (const f of room){
+    const nm = names ? names[f] : ('feature '+f);
+    if (!picks.some(p => p.name === nm)){ picks.push({name:nm, idx:f, on:false}); added++; }
+  }
+  drawPicks();
+  document.getElementById('pk-count').textContent =
+    picks.length + ' picked, ' + picks.filter(p=>p.on).length + ' ticked · added ' +
+    added + (found.length > cap ? ' (capped at ' + cap + ' of ' + found.length +
+    ' visible, strongest kept)' : '');
 }
 let expanded = false;
 function drawPicks(){
