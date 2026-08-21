@@ -261,9 +261,12 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
         "delta": _b64(_q8(delta, -dmax, dmax)),
         "delta_max": dmax,
         # Exact values for the tooltip and the picked list. The uint8 arrays
-        # above are for DRAWING only: quantising to 256 levels made two
-        # different genes read as identical to four decimals, which is false
-        # precision in a readout.
+        # above are for DRAWING only, and are quantised over the 99.5th
+        # percentile so the maps are not washed out by a few extremes. That
+        # clips the strongest genes to the same byte, which is right for a
+        # picture and wrong for a readout: NEAT1, MALAT1 and HSPA8 all read
+        # 0.2495 while their true deltas are 1.42, 0.75 and 1.86. Precisely
+        # the genes worth clicking on were the ones reading identically.
         "delta_exact": _b64(delta.astype(np.float32).tobytes()),
         "auc_exact": _b64(auc.astype(np.float32).tobytes()),
         "auc": _b64(_q8(np.abs(auc - 0.5), 0.0, amax)),
