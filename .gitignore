@@ -28,3 +28,8 @@ site/
 .DS_Store
 .idea/
 .vscode/
+
+# Secrets. nvidia-asclepius.key was sitting untracked and unignored in a repo
+# with a public remote, one `git add -A` from being published.
+*.key
+!tests/**/*.key
