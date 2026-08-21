@@ -94,7 +94,8 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
           out_html: str = "deepviewer.html",
           class_names: Sequence[str] = ("class 0", "class 1"),
           n_frames: int = 24, title: str = "DeepViewer",
-          seed: int = 0, payload_json: Optional[str] = None) -> str:
+          seed: int = 0, payload_json: Optional[str] = None,
+          pair_by: str = "none") -> str:
     """Write a self-contained DeepViewer HTML.
 
     X            samples x features, dense or sparse (converted per block)
@@ -106,6 +107,9 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
     n_frames     individual samples per class embedded for the animation,
                  sampled across the confidence range so the viewer's
                  top-x%-confidence filter has a spread to work with
+    pair_by      "none" pairs frames by index; "similarity" reorders the
+                 second class so each frame sits beside the cell of the other
+                 class it most resembles
     payload_json if given, the data is written here instead of being embedded,
                  and the HTML starts empty with a file picker. One viewer can
                  then open any number of datasets.
@@ -157,6 +161,73 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
     pick_a, cval_a = spread(ia, conf_a, n_frames)
     pick_b, cval_b = spread(ib, conf_b, n_frames)
 
+    pair_dist = None
+    if pair_by == "similarity":
+        # Reorder the second class so frame i of each class is the pair of
+        # cells that most resemble each other ACROSS the classes. What is left
+        # lit in the difference pane is then what still separates two cells
+        # that are otherwise in similar states, which is a stronger thing to
+        # look at than a random pairing.
+        #
+        # Distance is computed on the most variable genes only: over all
+        # 62,710 features, which are mostly zero, every pair of cells looks
+        # equally far apart and the matching is meaningless.
+        var = X.var(axis=0)
+        top = np.argsort(-var)[:2000]
+        A = X[np.ix_(pick_a, top)].astype(np.float64)
+        B = X[np.ix_(pick_b, top)].astype(np.float64)
+        A = (A - A.mean(1, keepdims=True)) / (A.std(1, keepdims=True) + 1e-9)
+        B = (B - B.mean(1, keepdims=True)) / (B.std(1, keepdims=True) + 1e-9)
+        cost = 1.0 - (A @ B.T) / A.shape[1]          # correlation distance
+        try:
+            from scipy.optimize import linear_sum_assignment
+            _r, col = linear_sum_assignment(cost)     # optimal one-to-one
+            how = "optimal (Hungarian)"
+        except Exception:
+            col, used = [], set()                     # greedy fallback
+            for i in range(cost.shape[0]):
+                order = np.argsort(cost[i])
+                j = next((int(x) for x in order if int(x) not in used), int(order[0]))
+                used.add(j); col.append(j)
+            col = np.array(col); how = "greedy"
+        pair_dist = [round(float(cost[i, col[i]]), 4) for i in range(len(col))]
+        pick_b = pick_b[col]; cval_b = cval_b[col]
+
+        # A cross-class distance means nothing on its own. The floor is how
+        # far apart two cells of the SAME class are, matched the same way. If
+        # the two are close, then cell-to-cell variation dominates the class
+        # difference and there are no "similar states" to find.
+        def _within(idx):
+            r2 = np.random.default_rng(seed + 11)
+            k = min(len(pick_a), len(idx) // 2)
+            g1 = r2.choice(idx, k, replace=False)
+            rest = np.setdiff1d(idx, g1)
+            g2 = r2.choice(rest, k, replace=False)
+            def zs(M):
+                M = X[np.ix_(M, top)].astype(np.float64)
+                return (M - M.mean(1, keepdims=True)) / (M.std(1, keepdims=True) + 1e-9)
+            cc = 1.0 - (zs(g1) @ zs(g2).T) / len(top)
+            try:
+                from scipy.optimize import linear_sum_assignment as _lsa
+                _r, cl = _lsa(cc)
+                return float(np.mean([cc[i, cl[i]] for i in range(len(cl))]))
+            except Exception:
+                return float(np.mean(cc.min(axis=1)))
+
+        floor_a, floor_b = _within(ia), _within(ib)
+        payload_pairing = {"mode": "similarity", "method": how,
+                           "genes_used": int(len(top)),
+                           "distance_per_pair": pair_dist,
+                           "mean_cross_class": round(float(np.mean(pair_dist)), 4),
+                           "floor_within_class": [round(floor_a, 4), round(floor_b, 4)],
+                           "note": "0 = identical profile, 1 = uncorrelated. Read the "
+                                   "cross-class distance against the within-class "
+                                   "floor: if they are close, cell-to-cell variation "
+                                   "dominates the class difference."}
+    else:
+        payload_pairing = {"mode": "none",
+                           "note": "frames are paired arbitrarily by index"}
+
     # Each panel gets its OWN robust range. A single global range is what an
     # earlier version used and it rendered almost black: single-cell data is
     # mostly zeros, so a range set by the maximum leaves typical values in the
@@ -188,6 +259,7 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
         "auc_max": amax,
         "frames_a": frames_a,
         "frames_b": frames_b,
+        "pairing": payload_pairing,
         "conf_a": [round(float(v), 4) for v in cval_a],
         "conf_b": [round(float(v), 4) for v in cval_b],
         "value_range": [lo, hi],
@@ -210,9 +282,17 @@ _HTML = r"""<!doctype html>
  header{padding:8px 14px;border-bottom:1px solid #333;display:flex;gap:14px;
         align-items:center;flex-wrap:wrap}
  h1{font-size:15px;margin:0;font-weight:600;margin-right:6px}
- .panes{display:flex;gap:10px;padding:10px;flex-wrap:wrap}
+ /* A grid, not flex-wrap: panes were different heights because their titles
+    wrapped to different line counts, which pushed the last pane out of
+    alignment and off the bottom. Fixing the title box to two lines makes
+    every pane identical, so the grid stays even. */
+ .panes{display:grid;gap:10px;padding:10px;
+        grid-template-columns:repeat(auto-fill, minmax(316px, 1fr));
+        align-items:start}
  .pane{background:#181818;border:1px solid #2c2c2c;border-radius:6px;padding:8px}
- .pane h2{font-size:11.5px;margin:0 0 6px;font-weight:600;color:#bbb}
+ .pane h2{font-size:11.5px;margin:0 0 6px;font-weight:600;color:#bbb;
+          height:2.6em;line-height:1.3em;overflow:hidden;display:-webkit-box;
+          -webkit-line-clamp:2;-webkit-box-orient:vertical}
  canvas{display:block;image-rendering:pixelated;cursor:crosshair;background:#000}
  label{display:flex;gap:5px;align-items:center;color:#aaa;white-space:nowrap}
  input[type=range]{width:110px}
@@ -243,7 +323,6 @@ _HTML = r"""<!doctype html>
   <span style="color:#777">drag a box to zoom · shift-drag to pan · wheel to zoom · click a pixel to pick</span>
 </header>
 <div class="note" id="meta"></div>
-<div class="note" id="layoutnote"></div>
 <div class="panes" id="panes"></div>
 <div id="picked"></div>
 <div id="tip"></div>
@@ -267,19 +346,19 @@ function load(d){
   inv = new Int32Array(S*S).fill(-1);
   for (let f=0; f<P; f++) inv[perm[f]] = f;
   document.getElementById('ttl').textContent = D.title;
+  const pr = D.pairing || {mode:'none'};
   document.getElementById('meta').textContent =
     P.toLocaleString()+' features · '+S+'×'+S+' grid · '+D.n_samples.toLocaleString()+
-    ' samples ('+D.n_class[0]+' / '+D.n_class[1]+') · '+framesA.length+' frames per class';
-  document.getElementById('layoutnote').textContent =
-    'Layout is a drawing choice. Unchecked shows the arrangement the model saw; checked '+
-    'shows plain gene order. The same per-gene numbers appear in both, so the difference '+
-    'map, the AUC map and every statistic are identical: only the positions move. What '+
-    'the arrangement changes is what a convolutional model attributes, because convolution '+
-    'mixes each pixel with its spatial neighbours.';
+    ' samples ('+D.n_class[0]+' / '+D.n_class[1]+') · '+framesA.length+' frames per class'+
+    ' · pairing: '+(pr.mode==='similarity'
+      ? 'most similar cross-class cells ('+pr.method+'), mean distance '+
+        pr.mean_cross_class+' against a within-class floor of '+
+        pr.floor_within_class.map(v=>v.toFixed(3)).join(' / ')
+      : 'by index (arbitrary)');
   panesSpec = [
     {id:'a',  title:D.class_names[0]+' (samples, animating)', kind:'frames', which:'a'},
     {id:'b',  title:D.class_names[1]+' (samples, animating)', kind:'frames', which:'b'},
-    {id:'p',  title:'difference between these two samples (brightness = amount)', kind:'pairdiff'},
+    {id:'p',  title:'difference between these two samples (brightness = amount)', kind:'pairdiff', live:true},
     {id:'d',  title:'difference  mean('+D.class_names[1]+') − mean('+D.class_names[0]+')', kind:'delta'},
     {id:'u',  title:'per-gene AUC (individual discrimination)', kind:'auc'},
   ];
@@ -366,6 +445,13 @@ function render(){
   paint();
   for (const k in off){
     const {ctx, o} = off[k];
+    if (off[k].spec.live){
+      const pr = D.pairing || {};
+      const d = pr.distance_per_pair;
+      const lbl = off[k].vis.parentNode.querySelector('h2');
+      lbl.textContent = 'difference between these two samples (brightness = amount)' +
+        (d ? '  ·  pair distance ' + d[frame % d.length].toFixed(3) : '');
+    }
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#000'; ctx.fillRect(0,0,VIEW,VIEW);
     const sz = VIEW * view.scale;
