@@ -57,10 +57,13 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 from typing import Optional, Sequence
 
 import numpy as np
+
+log = logging.getLogger("pydeepmapper.viewer")
 
 
 def _auc_per_feature(X: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -128,7 +131,8 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
           n_frames: int = 24, title: str = "DeepViewer",
           seed: int = 0, payload_json: Optional[str] = None,
           pair_by: str = "none",
-          annotations: Optional[dict] = None) -> str:
+          annotations: Optional[dict] = None,
+          gene_classes: Optional[dict] = None) -> str:
     """Write a self-contained DeepViewer HTML.
 
     X            samples x features, dense or sparse (converted per block)
@@ -140,6 +144,9 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
     n_frames     individual samples per class embedded for the animation,
                  sampled across the confidence range so the viewer's
                  top-x%-confidence filter has a spread to work with
+    gene_classes optional {class_name: [gene names]} offered as filters, e.g.
+                 {"non-coding": gencode_lncRNA_symbols}. Filtering rebuilds the
+                 grid over only those genes, so each one is drawn larger
     annotations  optional {gene_name: {field: value}} shown when a picked gene
                  is expanded, e.g. Ensembl id and locus from the atlas's own
                  gene_metadata plus a GENCODE probemap
@@ -150,6 +157,41 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
                  and the HTML starts empty with a file picker. One viewer can
                  then open any number of datasets.
     """
+    # Names and gene classes both come from one HGNC table via bioask, so the
+    # caller supplies neither and a gene cannot end up named as one thing and
+    # filtered as another. Either argument, if given, wins: a caller with a
+    # curated list should not have it silently replaced.
+    if feature_names is not None and (annotations is None or gene_classes is None):
+        try:
+            from bioask import genes as _bg
+
+            syms = list(feature_names)
+            if annotations is None:
+                annotations = {}
+                for s in syms:
+                    r = _bg.lookup(s)
+                    if not r["name"] and not r["ensembl"]:
+                        continue
+                    a = {"name": r["name"], "type": r["locus_type"]}
+                    if r["ensembl"]:
+                        a["ensembl"] = r["ensembl"]
+                    if r["resolved_from"]:
+                        a["now called"] = r["resolved_from"]
+                    annotations[s] = a
+            if gene_classes is None:
+                c = _bg.classify(syms)
+                gene_classes = {k: v for k, v in
+                                (("non-coding", c["noncoding"]),
+                                 ("protein-coding", c["coding"]),
+                                 ("pseudogene", c["pseudogene"]),
+                                 ("unnamed", c["unknown"] + c["other"]))
+                                if v}
+        except Exception:
+            # No bioask, or no cached table and no network. The viewer is
+            # usable without names, so this must not stop it being built.
+            log.warning("bioask gene table unavailable: no names, no filters",
+                        exc_info=True)
+
     if hasattr(X, "todense"):
         X = np.asarray(X.todense(), dtype=np.float32)
     else:
@@ -288,6 +330,8 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
         "perm": _b64(perm.astype(np.int32).tobytes()),
         "names": list(feature_names) if feature_names is not None else None,
         "annotations": annotations,
+        "gene_classes": {k: sorted(set(v) & set(feature_names or []))
+                         for k, v in (gene_classes or {}).items()},
         "mean_a": _b64(_q8(mean_a, lo, float(np.percentile(mean_a, 99.5)) or hi)),
         "mean_b": _b64(_q8(mean_b, lo, float(np.percentile(mean_b, 99.5)) or hi)),
         "delta": _b64(_q8(delta, -dmax, dmax)),
@@ -375,6 +419,7 @@ _HTML = r"""<!doctype html>
   <label>dim below <span id="dimwhat">|&#916;|</span> <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
   <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
   <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
+  <label>show <select id="filter"><option value="all">all genes</option></select></label>
   <label>layout <select id="layout">
     <option value="model">model arrangement</option>
     <option value="gene">gene order (1D)</option>
@@ -411,30 +456,52 @@ let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, layout='model';
 // arrangement the network saw; the sorted ones put the strongest genes in one
 // corner, which no random arrangement can show.
 const orders = {};
-function orderFor(mode){
-  if (orders[mode]) return orders[mode];
-  const pos = new Int32Array(P);
-  if (mode === 'model'){ pos.set(perm.subarray(0, P)); }
-  else if (mode === 'gene'){ for (let f=0; f<P; f++) pos[f] = f; }
+let filterMode = 'all';
+// The active set is the genes the filter admits. Filtering does not merely
+// hide: the grid is rebuilt over the survivors, so 500 non-coding genes are
+// drawn on a 23x23 grid rather than scattered over 251x251, which is the only
+// way they are big enough to see.
+function activeList(){
+  const k = 'act_' + filterMode;
+  if (orders[k]) return orders[k];
+  let list;
+  if (filterMode === 'all' || !names){ list = Array.from({length:P}, (_,f)=>f); }
   else {
-    const idx = Array.from({length:P}, (_,f)=>f);
-    if (mode === 'auc'){
-      const key = aucX ? f => Math.abs(aucX[f]-0.5) : f => Math.abs(auc[f]-127.5);
-      idx.sort((a,b) => key(b)-key(a));            // most discriminating first
-    } else {
-      const key = deltaX ? f => deltaX[f] : f => delta[f]-127.5;
-      idx.sort((a,b) => key(b)-key(a));            // most up in the drug first,
-    }                                              // most down last
-    for (let r=0; r<P; r++) pos[idx[r]] = r;
+    const cls = (D.gene_classes || {})[filterMode] || [];
+    const want = new Set(cls);
+    list = [];
+    for (let f=0; f<P; f++) if (want.has(names[f])) list.push(f);
+    if (!list.length) list = Array.from({length:P}, (_,f)=>f);
   }
-  orders[mode] = pos;
+  orders[k] = list;
+  return list;
+}
+function sideFor(){ return Math.max(1, Math.ceil(Math.sqrt(activeList().length))); }
+function orderFor(mode){
+  const k = mode + '_' + filterMode;
+  if (orders[k]) return orders[k];
+  const act = activeList();
+  const pos = new Int32Array(P).fill(-1);      // -1 = not in the active set
+  if (mode === 'model'){
+    // keep the model's relative order, compacted onto the smaller grid
+    const byPerm = act.slice().sort((a,b) => perm[a]-perm[b]);
+    byPerm.forEach((f,r) => pos[f] = r);
+  } else if (mode === 'gene'){
+    act.forEach((f,r) => pos[f] = r);
+  } else {
+    const key = (mode === 'auc')
+      ? (aucX ? f => Math.abs(aucX[f]-0.5) : f => Math.abs(auc[f]-127.5))
+      : (deltaX ? f => deltaX[f] : f => delta[f]-127.5);
+    act.slice().sort((a,b) => key(b)-key(a)).forEach((f,r) => pos[f] = r);
+  }
+  orders[k] = pos;
   return pos;
 }
 function invFor(mode){
-  const k = mode + '_inv';
+  const k = mode + '_' + filterMode + '_inv';
   if (orders[k]) return orders[k];
-  const pos = orderFor(mode), inv2 = new Int32Array(S*S).fill(-1);
-  for (let f=0; f<P; f++) inv2[pos[f]] = f;
+  const pos = orderFor(mode), sd = sideFor(), inv2 = new Int32Array(sd*sd).fill(-1);
+  for (let f=0; f<P; f++) if (pos[f] >= 0) inv2[pos[f]] = f;
   orders[k] = inv2;
   return inv2;
 }
@@ -472,6 +539,11 @@ function load(d){
     {id:'d',  title:'difference  mean('+D.class_names[1]+') − mean('+D.class_names[0]+')', kind:'delta'},
     {id:'u',  title:'per-gene AUC (individual discrimination)', kind:'auc'},
   ];
+  const fsel = document.getElementById('filter');
+  fsel.innerHTML = '<option value="all">all genes (' + P.toLocaleString() + ')</option>' +
+    Object.keys(D.gene_classes || {}).map(k =>
+      '<option value="'+k+'">'+k+' ('+(D.gene_classes[k]||[]).length+')</option>').join('');
+  filterMode = 'all';
   buildPanes(); view={scale:1,ox:0,oy:0}; render();
 }
 
@@ -509,6 +581,7 @@ function activeFrames(which){
 }
 function paint(){                                     // redraw offscreen images
   const ord = orderFor(layout);
+  const act = activeList(), sd = sideFor();
   // The dim threshold uses the same quantity the layout sorts by, so in a
   // sorted view the surviving pixels are one contiguous block rather than
   // scattered. Sorting by AUC while dimming by delta put bright pixels all
@@ -521,7 +594,8 @@ function paint(){                                     // redraw offscreen images
   const G = x => Math.pow(Math.max(0,Math.min(1,x)), 0.45);
   for (const k in off){
     const {octx, spec} = off[k];
-    const img = octx.createImageData(S, S);
+    if (off[k].o.width !== sd){ off[k].o.width = off[k].o.height = sd; }
+    const img = octx.createImageData(sd, sd);
     let src, isDiff = false;
     if (spec.kind==='frames'){
       const fr = activeFrames(spec.which); src = fr[frame % fr.length];
@@ -537,8 +611,9 @@ function paint(){                                     // redraw offscreen images
       for (let i=0;i<P;i++) spec.buf[i] = cb[i] - ca[i];
       src = spec.buf; isDiff = true;
     } else src = spec.kind==='delta' ? delta : auc;
-    for (let f=0; f<P; f++){
+    for (const f of act){
       const px = ord[f];
+      if (px < 0) continue;
       // The dim control applies to the pair-difference pane too. It was
       // exempted when that pane showed within-class change, where a
       // between-class threshold was meaningless. Now the pane IS a
@@ -561,9 +636,8 @@ function paint(){                                     // redraw offscreen images
       const o = px*4;
       img.data[o]=r*dim; img.data[o+1]=g*dim; img.data[o+2]=b*dim; img.data[o+3]=255;
     }
-    if (hit >= 0){                                     // mark the searched gene
-      const px = ord[hit];
-      const o = px*4;
+    if (hit >= 0 && ord[hit] >= 0){                    // mark the searched gene
+      const o = ord[hit]*4;
       img.data[o]=255; img.data[o+1]=220; img.data[o+2]=80; img.data[o+3]=255;
     }
     octx.putImageData(img, 0, 0);
@@ -598,12 +672,12 @@ function toFeature(e, id){
   const r = off[id].vis.getBoundingClientRect();
   const x = (e.clientX-r.left) * (VIEW/r.width);
   const y = (e.clientY-r.top)  * (VIEW/r.height);
-  const sz = VIEW*view.scale;
-  const gx = Math.floor((x - view.ox)/sz * S);
-  const gy = Math.floor((y - view.oy)/sz * S);
-  if (gx<0||gy<0||gx>=S||gy>=S) return -1;
-  const px = gy*S+gx;
-  return px < S*S ? invFor(layout)[px] : -1;
+  const sd = sideFor(), sz = VIEW*view.scale;
+  const gx = Math.floor((x - view.ox)/sz * sd);
+  const gy = Math.floor((y - view.oy)/sz * sd);
+  if (gx<0||gy<0||gx>=sd||gy>=sd) return -1;
+  const px = gy*sd+gx;
+  return px < sd*sd ? invFor(layout)[px] : -1;
 }
 function hover(e, id){
   if (panning) return;
@@ -644,6 +718,7 @@ function addVisible(cap = 400){
   // conditions matter: without the viewport test, zooming would be pointless;
   // without the threshold test, one click at 1x would add all 62,710.
   const ord = orderFor(layout);
+  const act = activeList(), sd = sideFor();
   const byAuc = (layout === 'auc');
   const metric = byAuc ? f => Math.abs(auc[f])/255
                        : f => Math.abs(delta[f]-127.5)/127.5;
@@ -833,10 +908,12 @@ function clamp(){
 }
 function centreOn(f){
   const px = orderFor(layout)[f];
-  const gx = px % S, gy = Math.floor(px / S);
+  if (px < 0) return;                       // filtered out of the active set
+  const sd = sideFor();
+  const gx = px % sd, gy = Math.floor(px / sd);
   const sz = VIEW*view.scale;
-  view.ox = VIEW/2 - (gx+0.5)/S*sz;
-  view.oy = VIEW/2 - (gy+0.5)/S*sz;
+  view.ox = VIEW/2 - (gx+0.5)/sd*sz;
+  view.oy = VIEW/2 - (gy+0.5)/sd*sz;
   clamp(); render();
 }
 document.getElementById('find').addEventListener('input', e => {
@@ -866,6 +943,16 @@ document.getElementById('thr').addEventListener('input', e => {
   thr=+e.target.value; document.getElementById('thrv').textContent=thr+'%'; render(); });
 document.getElementById('conf').addEventListener('input', e => {
   confPct=+e.target.value; document.getElementById('confv').textContent=confPct+'%'; render(); });
+document.getElementById('filter').addEventListener('change', e => {
+  filterMode = e.target.value;
+  view = {scale:1, ox:0, oy:0};             // the grid changed size
+  document.getElementById('zoom').value = 1;
+  document.getElementById('zv').textContent = '1x';
+  document.getElementById('meta').textContent =
+    activeList().length.toLocaleString() + ' genes shown on a ' + sideFor() + '×' +
+    sideFor() + ' grid · ' + D.n_samples.toLocaleString() + ' samples';
+  render();
+});
 document.getElementById('layout').addEventListener('change', e => {
   layout = e.target.value;
   document.getElementById('dimwhat').innerHTML =
