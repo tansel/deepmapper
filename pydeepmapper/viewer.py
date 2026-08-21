@@ -417,7 +417,13 @@ function paint(){                                     // redraw offscreen images
     } else src = spec.kind==='delta' ? delta : auc;
     for (let f=0; f<P; f++){
       const px = strip ? f : perm[f];
-      const dim = (isDiff || Math.abs(delta[f]-127.5) >= cut) ? 1.0 : 0.10;
+      // The dim control applies to the pair-difference pane too. It was
+      // exempted when that pane showed within-class change, where a
+      // between-class threshold was meaningless. Now the pane IS a
+      // between-class difference, and dimming is the point: keep only genes
+      // that differ consistently, then watch how many of them actually
+      // differ in any single pair of cells.
+      const dim = Math.abs(delta[f]-127.5) >= cut ? 1.0 : 0.10;
       const v = src[f]; let r,g,b;
       if (spec.kind==='delta'){
         const t = (v-127.5)/127.5, m = 255*G(Math.abs(t));
