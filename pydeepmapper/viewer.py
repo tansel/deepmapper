@@ -515,6 +515,9 @@ function load(d){
   perm = new Int32Array(dec(D.perm).buffer);
   deltaX = D.delta_exact ? new Float32Array(dec(D.delta_exact).buffer) : null;
   aucX   = D.auc_exact   ? new Float32Array(dec(D.auc_exact).buffer)   : null;
+  if (!deltaX) console.warn('DeepViewer: this payload predates the exact value '
+    + 'arrays. Readouts are quantised, so the strongest genes all show the same '
+    + 'clipped number. Rebuild the payload from the matrix.');
   meanA = dec(D.mean_a); meanB = dec(D.mean_b);
   delta = dec(D.delta);  auc = dec(D.auc);
   framesA = D.frames_a.map(dec); framesB = D.frames_b.map(dec);
@@ -684,10 +687,15 @@ function hover(e, id){
   const f = toFeature(e, id);
   if (f<0 || f>=P){ tip.style.display='none'; return; }
   const nm = names ? names[f] : ('feature '+f);
-  const dv = deltaX ? deltaX[f].toFixed(4) : ((delta[f]-127.5)/127.5*D.delta_max).toFixed(2);
-  const av = aucX   ? aucX[f].toFixed(3)   : (0.5 + auc[f]/255*D.auc_max).toFixed(2);
+  // Without the exact arrays every strong gene reads as the same clipped
+  // number, so the readout is marked approximate rather than printed as if
+  // it were measured. A payload built before those arrays existed is the
+  // only way to get here; rebuild it and the mark goes away.
+  const dv = deltaX ? deltaX[f].toFixed(4) : ('~' + ((delta[f]-127.5)/127.5*D.delta_max).toFixed(2));
+  const av = aucX   ? aucX[f].toFixed(3)   : ('~' + (0.5 + auc[f]/255*D.auc_max).toFixed(2));
   const dimmed = isDim(f);
   tip.innerHTML = '<b>'+nm+'</b><br>&#916; '+dv+'<br>AUC '+av +
+    (deltaX ? '' : '<br><i>approximate: payload has no exact values, rebuild it</i>') +
     (dimmed ? '<br><i>dimmed: below the threshold, not selectable</i>' : '');
   tip.style.color = dimmed ? '#777' : '#ddd';
   tip.style.borderColor = dimmed ? '#333' : '#555';
