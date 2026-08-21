@@ -29,10 +29,13 @@ The dimming control is the point of the thing: below a threshold on |delta|,
 pixels are pushed dark, so the ones that move stand out of a field of noise.
 
 ON THE 2D-VERSUS-1D QUESTION, because it is easy to get backwards. The pixel
-values are per-gene numbers. Laying them on a square grid or a single strip
-changes only where they are drawn, so the difference map, the discrimination
-map and every statistic here are IDENTICAL under both layouts. Toggle the
-layout in the viewer and the same pixels light up in different places.
+values are per-gene numbers. Where they are drawn changes nothing about them,
+so the difference map, the discrimination map and every statistic are
+IDENTICAL under every layout. Four are offered: the arrangement the model
+saw, plain gene order, sorted by per-gene AUC, and sorted by mean difference.
+The sorted ones put the strongest genes in one corner, which no random
+arrangement can show, and make the gradient from up-regulated to
+down-regulated legible at a glance.
 
 What the layout DOES change is what a convolutional model can learn, because
 convolution mixes each pixel with its spatial neighbours, and under a random
@@ -333,10 +336,15 @@ _HTML = r"""<!doctype html>
   <label>file <input type="file" id="file" accept=".json"></label>
   <label>find gene <input type="text" id="find" placeholder="e.g. HSPA8"></label>
   <label>zoom <input type="range" id="zoom" min="1" max="24" step="0.5" value="1"><span id="zv">1x</span></label>
-  <label>dim below |&#916;| <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
+  <label>dim below <span id="dimwhat">|&#916;|</span> <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
   <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
   <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
-  <label><input type="checkbox" id="strip"> gene order (1D)</label>
+  <label>layout <select id="layout">
+    <option value="model">model arrangement</option>
+    <option value="gene">gene order (1D)</option>
+    <option value="auc">sorted by per-gene AUC</option>
+    <option value="delta">sorted by mean difference</option>
+  </select></label>
   <button id="play">pause</button>
   <button id="reset">reset view</button>
   <button id="clear">clear picks</button>
@@ -359,7 +367,38 @@ let D = __PAYLOAD__;
 const dec = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let perm, meanA, meanB, delta, auc, framesA, framesB, P, S, inv, names;
 let deltaX = null, aucX = null;        // exact values, for readouts only
-let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, strip=false;
+let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, layout='model';
+// feature -> pixel for each layout, built once and cached. 'model' is the
+// arrangement the network saw; the sorted ones put the strongest genes in one
+// corner, which no random arrangement can show.
+const orders = {};
+function orderFor(mode){
+  if (orders[mode]) return orders[mode];
+  const pos = new Int32Array(P);
+  if (mode === 'model'){ pos.set(perm.subarray(0, P)); }
+  else if (mode === 'gene'){ for (let f=0; f<P; f++) pos[f] = f; }
+  else {
+    const idx = Array.from({length:P}, (_,f)=>f);
+    if (mode === 'auc'){
+      const key = aucX ? f => Math.abs(aucX[f]-0.5) : f => Math.abs(auc[f]-127.5);
+      idx.sort((a,b) => key(b)-key(a));            // most discriminating first
+    } else {
+      const key = deltaX ? f => deltaX[f] : f => delta[f]-127.5;
+      idx.sort((a,b) => key(b)-key(a));            // most up in the drug first,
+    }                                              // most down last
+    for (let r=0; r<P; r++) pos[idx[r]] = r;
+  }
+  orders[mode] = pos;
+  return pos;
+}
+function invFor(mode){
+  const k = mode + '_inv';
+  if (orders[k]) return orders[k];
+  const pos = orderFor(mode), inv2 = new Int32Array(S*S).fill(-1);
+  for (let f=0; f<P; f++) inv2[pos[f]] = f;
+  orders[k] = inv2;
+  return inv2;
+}
 let frame=0, playing=true, picks=[], hit=-1;   // picks: {name, idx, on}
 const VIEW = 300;                      // on-screen size of each pane, in px
 const off = {};                        // offscreen S x S canvas per pane
@@ -376,6 +415,7 @@ function load(d){
   P = D.n_features; S = D.side; names = D.names;
   inv = new Int32Array(S*S).fill(-1);
   for (let f=0; f<P; f++) inv[perm[f]] = f;
+  for (const k in orders) delete orders[k];   // cached orderings are per-dataset
   document.getElementById('ttl').textContent = D.title;
   const pr = D.pairing || {mode:'none'};
   document.getElementById('meta').textContent =
@@ -426,7 +466,16 @@ function activeFrames(which){
   return keep.length ? keep : fr;
 }
 function paint(){                                     // redraw offscreen images
-  const cut = thr/100 * 127.5;
+  const ord = orderFor(layout);
+  // The dim threshold uses the same quantity the layout sorts by, so in a
+  // sorted view the surviving pixels are one contiguous block rather than
+  // scattered. Sorting by AUC while dimming by delta put bright pixels all
+  // over an AUC-sorted grid, which made the sort useless.
+  const byAuc = (layout === 'auc');
+  const metric = byAuc
+    ? f => Math.abs(auc[f]) / 255                 // |AUC - 0.5|, already folded
+    : f => Math.abs(delta[f] - 127.5) / 127.5;
+  const cut = thr / 100;
   const G = x => Math.pow(Math.max(0,Math.min(1,x)), 0.45);
   for (const k in off){
     const {octx, spec} = off[k];
@@ -447,14 +496,14 @@ function paint(){                                     // redraw offscreen images
       src = spec.buf; isDiff = true;
     } else src = spec.kind==='delta' ? delta : auc;
     for (let f=0; f<P; f++){
-      const px = strip ? f : perm[f];
+      const px = ord[f];
       // The dim control applies to the pair-difference pane too. It was
       // exempted when that pane showed within-class change, where a
       // between-class threshold was meaningless. Now the pane IS a
       // between-class difference, and dimming is the point: keep only genes
       // that differ consistently, then watch how many of them actually
       // differ in any single pair of cells.
-      const dim = Math.abs(delta[f]-127.5) >= cut ? 1.0 : 0.10;
+      const dim = metric(f) >= cut ? 1.0 : 0.10;
       const v = src[f]; let r,g,b;
       if (spec.kind==='delta'){
         const t = (v-127.5)/127.5, m = 255*G(Math.abs(t));
@@ -471,7 +520,7 @@ function paint(){                                     // redraw offscreen images
       img.data[o]=r*dim; img.data[o+1]=g*dim; img.data[o+2]=b*dim; img.data[o+3]=255;
     }
     if (hit >= 0){                                     // mark the searched gene
-      const px = strip ? hit : perm[hit];
+      const px = ord[hit];
       const o = px*4;
       img.data[o]=255; img.data[o+1]=220; img.data[o+2]=80; img.data[o+3]=255;
     }
@@ -512,7 +561,7 @@ function toFeature(e, id){
   const gy = Math.floor((y - view.oy)/sz * S);
   if (gx<0||gy<0||gx>=S||gy>=S) return -1;
   const px = gy*S+gx;
-  return strip ? (px<P?px:-1) : inv[px];
+  return px < S*S ? invFor(layout)[px] : -1;
 }
 function hover(e, id){
   if (panning) return;
@@ -659,7 +708,7 @@ function clamp(){
   view.oy = Math.min(0, Math.max(VIEW-sz, view.oy));
 }
 function centreOn(f){
-  const px = strip ? f : perm[f];
+  const px = orderFor(layout)[f];
   const gx = px % S, gy = Math.floor(px / S);
   const sz = VIEW*view.scale;
   view.ox = VIEW/2 - (gx+0.5)/S*sz;
@@ -693,7 +742,12 @@ document.getElementById('thr').addEventListener('input', e => {
   thr=+e.target.value; document.getElementById('thrv').textContent=thr+'%'; render(); });
 document.getElementById('conf').addEventListener('input', e => {
   confPct=+e.target.value; document.getElementById('confv').textContent=confPct+'%'; render(); });
-document.getElementById('strip').addEventListener('change', e => { strip=e.target.checked; render(); });
+document.getElementById('layout').addEventListener('change', e => {
+  layout = e.target.value;
+  document.getElementById('dimwhat').innerHTML =
+    layout === 'auc' ? '|AUC&minus;0.5|' : '|&#916;|';
+  render();
+});
 document.getElementById('play').addEventListener('click', e => {
   playing=!playing; e.target.textContent = playing?'pause':'play'; });
 document.getElementById('reset').addEventListener('click', () => {
