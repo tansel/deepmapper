@@ -80,6 +80,35 @@ def _auc_per_feature(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     return out
 
 
+def _llm_template() -> dict:
+    """The gene-set prompt framing, taken from bioask if it is installed.
+
+    The viewer is a static file and cannot run Python, so it assembles the
+    prompt in JavaScript. The WORDING still comes from bioask, carried in the
+    payload, so the two cannot drift: if the library tightens its caution about
+    co-selection, a rebuilt viewer inherits it.
+    """
+    try:
+        from bioask.prompts import _SET_SYSTEM          # noqa: WPS437
+        from bioask.links import gene_set_links
+        return {"available": True, "system": _SET_SYSTEM,
+                "set_links": [{"label": l["label"], "url": l["url"]}
+                              for l in gene_set_links([])],
+                "gene_link": "https://www.genecards.org/cgi-bin/carddisp.pl?gene=",
+                "ask": ("Write a concise markdown answer with these sections:\n"
+                        "1. **What these genes have in common** - shared pathways, "
+                        "complexes or programs, naming which genes support each claim.\n"
+                        "2. **Fit with the stated contrast** - is this what the "
+                        "condition would be expected to produce, and which genes do "
+                        "NOT fit?\n"
+                        "3. **Technical caveats** - which members look like expression "
+                        "or assay artefacts rather than mechanism.\n"
+                        "4. **What is not established** - what would have to be "
+                        "measured to turn this from a correlation into a mechanism.")}
+    except Exception:
+        return {"available": False}
+
+
 def _q8(a: np.ndarray, lo: float, hi: float) -> bytes:
     """Quantise to uint8 over a fixed range, so frames share one scale."""
     if hi <= lo:
@@ -277,6 +306,7 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
         "frames_a": frames_a,
         "frames_b": frames_b,
         "pairing": payload_pairing,
+        "llm": _llm_template(),
         "conf_a": [round(float(v), 4) for v in cval_a],
         "conf_b": [round(float(v), 4) for v in cval_b],
         "value_range": [lo, hi],
@@ -364,6 +394,9 @@ _HTML = r"""<!doctype html>
   <button id="pk-expand">expand</button>
   <button id="pk-del">delete</button>
   <button id="pk-copy">copy list</button>
+  <button id="pk-ask">copy LLM question</button>
+  <input type="text" id="pk-context" placeholder="contrast, e.g. up in bortezomib vs vehicle"
+         style="width:270px">
   <span id="pk-count" style="color:#777"></span>
 </div>
 <div id="picked"></div>
@@ -579,14 +612,29 @@ function hover(e, id){
   const nm = names ? names[f] : ('feature '+f);
   const dv = deltaX ? deltaX[f].toFixed(4) : ((delta[f]-127.5)/127.5*D.delta_max).toFixed(2);
   const av = aucX   ? aucX[f].toFixed(3)   : (0.5 + auc[f]/255*D.auc_max).toFixed(2);
-  tip.innerHTML = '<b>'+nm+'</b><br>&#916; '+dv+'<br>AUC '+av;
+  const dimmed = isDim(f);
+  tip.innerHTML = '<b>'+nm+'</b><br>&#916; '+dv+'<br>AUC '+av +
+    (dimmed ? '<br><i>dimmed: below the threshold, not selectable</i>' : '');
+  tip.style.color = dimmed ? '#777' : '#ddd';
+  tip.style.borderColor = dimmed ? '#333' : '#555';
+  off[id].vis.style.cursor = dimmed ? 'not-allowed' : 'crosshair';
   tip.style.left=(e.clientX+14)+'px'; tip.style.top=(e.clientY+14)+'px';
   tip.style.display='block';
+}
+function isDim(f){
+  const cut = thr/100;
+  const m = (layout === 'auc') ? Math.abs(auc[f])/255
+                               : Math.abs(delta[f]-127.5)/127.5;
+  return m < cut;
 }
 function pick(e, id){
   if (moved) return;
   const f = toFeature(e, id);
   if (f<0||f>=P) return;
+  // A dimmed pixel is one the current threshold has ruled out. Adding it on a
+  // stray click would quietly contaminate a selection, so it is refused and
+  // the tooltip says why.
+  if (isDim(f)) return;
   const nm = names ? names[f] : ('feature '+f);
   if (!picks.some(p => p.name === nm)) picks.push({name:nm, idx:f, on:false});
   drawPicks();
@@ -670,6 +718,40 @@ document.getElementById('pk-del').addEventListener('click', () => {
   picks = picks.filter(p => !p.on);          // delete only what is ticked
   if (!ticked && picks.length) return;       // nothing ticked: do nothing
   drawPicks();
+});
+document.getElementById('pk-ask').addEventListener('click', () => {
+  // Build the bioask gene-set prompt here, from the framing the library put in
+  // the payload, and copy it. The viewer is a static file with no server and
+  // no key, so it hands you the question rather than making the call: pasting
+  // it into any assistant is one step, and no API key is ever in the page.
+  const L = D.llm || {};
+  const sel = picks.filter(p => p.on);
+  const use = sel.length ? sel : picks;
+  if (!use.length){ document.getElementById('pk-count').textContent =
+    'pick some genes first'; return; }
+  if (!L.available){ document.getElementById('pk-count').textContent =
+    'bioask is not installed where this file was built, so no framing is embedded';
+    return; }
+  const ctx = document.getElementById('pk-context').value.trim() ||
+              (D.title + ' (' + D.class_names[1] + ' vs ' + D.class_names[0] + ')');
+  const rows = use.map(p => {
+    const dv = deltaX ? deltaX[p.idx].toFixed(3) : '';
+    const av = aucX ? aucX[p.idx].toFixed(3) : '';
+    return '- ' + p.name + (dv ? '  delta ' + (dv>0?'+':'') + dv : '') +
+           (av ? '  AUC ' + av : '');
+  });
+  const names_q = encodeURIComponent(use.map(p=>p.name).slice(0,50).join(' '));
+  const links = (L.set_links || []).map(l =>
+      '- ' + l.label + ': ' + l.url.replace(/identifiers=[^&]*/, 'identifiers='+names_q)
+                                   .replace(/\?q=[^&]*/, '?q='+names_q))
+    .concat(use.slice(0,12).map(p => '- GeneCards: ' + p.name + ': ' +
+      L.gene_link + encodeURIComponent(p.name)));
+  const prompt = L.system + '\n\nCONTRAST\n' + ctx + '\n\nGENES (' + use.length +
+    ')\n' + rows.join('\n') + '\n\nSOURCES (cite these; do not invent others)\n' +
+    links.join('\n') + '\n\n' + L.ask + '\nKeep under ~300 words.';
+  navigator.clipboard && navigator.clipboard.writeText(prompt);
+  document.getElementById('pk-count').textContent =
+    'copied a question about ' + use.length + ' genes (' + prompt.length + ' chars)';
 });
 document.getElementById('pk-copy').addEventListener('click', () => {
   const sel = picks.filter(p=>p.on);
