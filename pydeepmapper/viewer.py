@@ -14,6 +14,15 @@ What it shows, and what each view is honest about:
   frames                   individual samples, played in sequence, so a pixel
                            that flickers is a gene that varies cell to cell
                            rather than one that shifted between classes
+  frame difference         what changed between one sample and the previous
+                           one, beside each class. Read it with care: in
+                           single-cell data most of what differs between two
+                           cells is dropout, a gene seen in one and not the
+                           next, so this panel is DENSER than the sample
+                           panel beside it and is mostly sampling noise. It
+                           is useful for spotting genes that swing hard from
+                           cell to cell, not for finding class differences,
+                           which is what the difference map is for.
 
 The dimming control is the point of the thing: below a threshold on |delta|,
 pixels are pushed dark, so the ones that move stand out of a field of noise.
@@ -225,10 +234,12 @@ _HTML = r"""<!doctype html>
   <label>zoom <input type="range" id="zoom" min="1" max="24" step="0.5" value="1"><span id="zv">1x</span></label>
   <label>dim below |&#916;| <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
   <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
+  <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
   <label><input type="checkbox" id="strip"> gene order (1D)</label>
   <button id="play">pause</button>
   <button id="reset">reset view</button>
   <button id="clear">clear picks</button>
+  <span style="color:#777">drag a box to zoom · shift-drag to pan · wheel to zoom · click a pixel to pick</span>
 </header>
 <div class="note" id="meta"></div>
 <div class="note" id="layoutnote"></div>
@@ -265,10 +276,12 @@ function load(d){
     'the arrangement changes is what a convolutional model attributes, because convolution '+
     'mixes each pixel with its spatial neighbours.';
   panesSpec = [
-    {id:'a', title:D.class_names[0]+' (samples, animating)', kind:'frames', which:'a'},
-    {id:'b', title:D.class_names[1]+' (samples, animating)', kind:'frames', which:'b'},
-    {id:'d', title:'difference  mean('+D.class_names[1]+') − mean('+D.class_names[0]+')', kind:'delta'},
-    {id:'u', title:'per-gene AUC (individual discrimination)', kind:'auc'},
+    {id:'a',  title:D.class_names[0]+' (samples, animating)', kind:'frames', which:'a'},
+    {id:'fa', title:D.class_names[0]+': change from previous sample', kind:'framediff', which:'a'},
+    {id:'b',  title:D.class_names[1]+' (samples, animating)', kind:'frames', which:'b'},
+    {id:'fb', title:D.class_names[1]+': change from previous sample', kind:'framediff', which:'b'},
+    {id:'d',  title:'difference  mean('+D.class_names[1]+') − mean('+D.class_names[0]+')', kind:'delta'},
+    {id:'u',  title:'per-gene AUC (individual discrimination)', kind:'auc'},
   ];
   buildPanes(); view={scale:1,ox:0,oy:0}; render();
 }
@@ -287,7 +300,7 @@ function buildPanes(){
     c.addEventListener('mouseleave', () => tip.style.display='none');
     c.addEventListener('click', e => pick(e, spec.id));
     c.addEventListener('wheel', e => { e.preventDefault(); zoomAt(e, spec.id); }, {passive:false});
-    c.addEventListener('mousedown', e => startPan(e));
+    c.addEventListener('mousedown', e => startPan(e, spec.id));
   }
 }
 const tip = document.getElementById('tip');
@@ -308,18 +321,35 @@ function paint(){                                     // redraw offscreen images
   for (const k in off){
     const {octx, spec} = off[k];
     const img = octx.createImageData(S, S);
-    let src;
-    if (spec.kind==='frames'){ const fr = activeFrames(spec.which); src = fr[frame % fr.length]; }
-    else src = spec.kind==='delta' ? delta : auc;
+    let src, isDiff = false;
+    if (spec.kind==='frames'){
+      const fr = activeFrames(spec.which); src = fr[frame % fr.length];
+    } else if (spec.kind==='framediff'){
+      // What changed between this sample and the one before it. Only genes
+      // that actually moved light up; everything steady goes black. This is
+      // cell-to-cell variation WITHIN a class, which is a different thing
+      // from the between-class difference map.
+      const fr = activeFrames(spec.which);
+      const cur = fr[frame % fr.length];
+      const prv = fr[(frame - 1 + fr.length) % fr.length];
+      if (!spec.buf || spec.buf.length !== P) spec.buf = new Uint8Array(P);
+      for (let i=0;i<P;i++) spec.buf[i] = Math.abs(cur[i] - prv[i]);
+      src = spec.buf; isDiff = true;
+    } else src = spec.kind==='delta' ? delta : auc;
     for (let f=0; f<P; f++){
       const px = strip ? f : perm[f];
-      const dim = Math.abs(delta[f]-127.5) < cut ? 0.10 : 1.0;
+      const dim = (isDiff || Math.abs(delta[f]-127.5) >= cut) ? 1.0 : 0.10;
       const v = src[f]; let r,g,b;
       if (spec.kind==='delta'){
         const t = (v-127.5)/127.5, m = 255*G(Math.abs(t));
         r = t>0?m:0; g = 0.25*m; b = t<0?m:0;
       } else if (spec.kind==='auc'){
         const m = 255*G(v/255); r=m; g=0.78*m; b=0.24*m;
+      } else if (isDiff){
+        // scale hard: consecutive samples differ by little, so a linear ramp
+        // would render this panel empty
+        const m = 255*Math.pow(Math.min(1, v/40), 0.5);
+        r = 0.20*m; g = 0.95*m; b = 0.85*m;
       } else { r=g=b=255*G(v/255); }
       const o = px*4;
       img.data[o]=r*dim; img.data[o+1]=g*dim; img.data[o+2]=b*dim; img.data[o+3]=255;
@@ -340,6 +370,14 @@ function render(){
     ctx.fillStyle = '#000'; ctx.fillRect(0,0,VIEW,VIEW);
     const sz = VIEW * view.scale;
     ctx.drawImage(o, view.ox, view.oy, sz, sz);
+    if (band.on && band.id === k){
+      const x = Math.min(band.x0,band.x1), y = Math.min(band.y0,band.y1);
+      const w = Math.abs(band.x1-band.x0), h = Math.abs(band.y1-band.y0);
+      ctx.strokeStyle = '#ffd479'; ctx.lineWidth = 1;
+      ctx.setLineDash([4,3]); ctx.strokeRect(x+0.5, y+0.5, w, h);
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(255,212,121,0.10)'; ctx.fillRect(x, y, w, h);
+    }
   }
 }
 function toFeature(e, id){
@@ -385,16 +423,60 @@ function zoomAt(e, id){
   document.getElementById('zv').textContent = next.toFixed(1)+'x';
   clamp(); render();
 }
+// Plain drag draws a box and zooms to it; shift-drag pans. A drag under a few
+// pixels is treated as a click, so picking a single gene still works.
 let panning=false, moved=false, px0=0, py0=0;
-function startPan(e){ panning=true; moved=false; px0=e.clientX; py0=e.clientY; }
+let band = {on:false, id:null, x0:0, y0:0, x1:0, y1:0};
+
+function canvasXY(e, id){
+  const r = off[id].vis.getBoundingClientRect();
+  return [(e.clientX-r.left)*(VIEW/r.width), (e.clientY-r.top)*(VIEW/r.height)];
+}
+function startPan(e, id){
+  moved = false;
+  if (e.shiftKey){ panning=true; px0=e.clientX; py0=e.clientY; return; }
+  const [x,y] = canvasXY(e, id);
+  band = {on:true, id:id, x0:x, y0:y, x1:x, y1:y};
+}
 window.addEventListener('mousemove', e => {
-  if (!panning) return;
-  const dx=e.clientX-px0, dy=e.clientY-py0;
-  if (Math.abs(dx)+Math.abs(dy) > 3) moved=true;
-  view.ox += dx; view.oy += dy; px0=e.clientX; py0=e.clientY;
-  clamp(); render();
+  if (panning){
+    const dx=e.clientX-px0, dy=e.clientY-py0;
+    if (Math.abs(dx)+Math.abs(dy) > 3) moved=true;
+    view.ox += dx; view.oy += dy; px0=e.clientX; py0=e.clientY;
+    clamp(); render(); return;
+  }
+  if (band.on){
+    const [x,y] = canvasXY(e, band.id);
+    band.x1 = x; band.y1 = y;
+    if (Math.abs(band.x1-band.x0) + Math.abs(band.y1-band.y0) > 3) moved = true;
+    render();
+  }
 });
-window.addEventListener('mouseup', () => { panning=false; setTimeout(()=>moved=false, 30); });
+window.addEventListener('mouseup', () => {
+  if (band.on){
+    const w = Math.abs(band.x1-band.x0), h = Math.abs(band.y1-band.y0);
+    if (w > 4 && h > 4) zoomToBand();
+    band.on = false; render();
+  }
+  panning = false;
+  setTimeout(()=>moved=false, 30);
+});
+function zoomToBand(){
+  // box corners -> fraction of the whole image, then fit that fraction
+  const sz = VIEW*view.scale;
+  const u0 = (Math.min(band.x0,band.x1) - view.ox)/sz;
+  const v0 = (Math.min(band.y0,band.y1) - view.oy)/sz;
+  const u1 = (Math.max(band.x0,band.x1) - view.ox)/sz;
+  const v1 = (Math.max(band.y0,band.y1) - view.oy)/sz;
+  const span = Math.max(u1-u0, v1-v0, 1/ S);      // never past one gene per pane
+  const next = Math.min(24, Math.max(1, 1/span));
+  view.scale = next;
+  view.ox = -u0 * VIEW * next;
+  view.oy = -v0 * VIEW * next;
+  clamp();
+  document.getElementById('zoom').value = next;
+  document.getElementById('zv').textContent = next.toFixed(1)+'x';
+}
 function clamp(){
   const sz = VIEW*view.scale;
   view.ox = Math.min(0, Math.max(VIEW-sz, view.ox));
@@ -440,9 +522,24 @@ document.getElementById('play').addEventListener('click', e => {
   playing=!playing; e.target.textContent = playing?'pause':'play'; });
 document.getElementById('reset').addEventListener('click', () => {
   view={scale:1,ox:0,oy:0}; document.getElementById('zoom').value=1;
-  document.getElementById('zv').textContent='1x'; render(); });
+  document.getElementById('zv').textContent='1x';
+  hit = -1;
+  const f = document.getElementById('find');
+  f.value = ''; f.style.color = '#ddd';
+  render();
+});
 document.getElementById('clear').addEventListener('click', () => {
-  picks.length=0; document.getElementById('picked').innerHTML=''; });
+  // Clear EVERYTHING selection-related and repaint. Previously this emptied
+  // the picks list but left the searched-gene marker painted into the
+  // offscreen buffers and never called render(), so the highlight survived
+  // until the next search or animation tick redrew over it.
+  picks.length = 0;
+  document.getElementById('picked').innerHTML = '';
+  hit = -1;
+  const f = document.getElementById('find');
+  f.value = ''; f.style.color = '#ddd';
+  render();
+});
 document.getElementById('file').addEventListener('change', e => {
   const f = e.target.files[0]; if (!f) return;
   const rd = new FileReader();
@@ -454,6 +551,17 @@ document.getElementById('thrv').textContent = thr+'%';
 document.getElementById('confv').textContent = confPct+'%';
 if (D) load(D); else document.getElementById('meta').textContent =
   'No data embedded. Choose a payload .json with the file control above.';
-setInterval(() => { if (playing && D){ frame++; render(); } }, 600);
+let speed = 600, timer = null;
+function retime(){
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => { if (playing && D){ frame++; render(); } }, speed);
+}
+document.getElementById('speed').addEventListener('input', e => {
+  speed = +e.target.value;
+  document.getElementById('spv').textContent = speed + 'ms';
+  retime();
+});
+document.getElementById('spv').textContent = speed + 'ms';
+retime();
 </script></body></html>
 """
