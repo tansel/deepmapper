@@ -95,7 +95,8 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
           class_names: Sequence[str] = ("class 0", "class 1"),
           n_frames: int = 24, title: str = "DeepViewer",
           seed: int = 0, payload_json: Optional[str] = None,
-          pair_by: str = "none") -> str:
+          pair_by: str = "none",
+          annotations: Optional[dict] = None) -> str:
     """Write a self-contained DeepViewer HTML.
 
     X            samples x features, dense or sparse (converted per block)
@@ -107,6 +108,9 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
     n_frames     individual samples per class embedded for the animation,
                  sampled across the confidence range so the viewer's
                  top-x%-confidence filter has a spread to work with
+    annotations  optional {gene_name: {field: value}} shown when a picked gene
+                 is expanded, e.g. Ensembl id and locus from the atlas's own
+                 gene_metadata plus a GENCODE probemap
     pair_by      "none" pairs frames by index; "similarity" reorders the
                  second class so each frame sits beside the cell of the other
                  class it most resembles
@@ -251,10 +255,17 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
         "n_class": [int(len(ia)), int(len(ib))],
         "perm": _b64(perm.astype(np.int32).tobytes()),
         "names": list(feature_names) if feature_names is not None else None,
+        "annotations": annotations,
         "mean_a": _b64(_q8(mean_a, lo, float(np.percentile(mean_a, 99.5)) or hi)),
         "mean_b": _b64(_q8(mean_b, lo, float(np.percentile(mean_b, 99.5)) or hi)),
         "delta": _b64(_q8(delta, -dmax, dmax)),
         "delta_max": dmax,
+        # Exact values for the tooltip and the picked list. The uint8 arrays
+        # above are for DRAWING only: quantising to 256 levels made two
+        # different genes read as identical to four decimals, which is false
+        # precision in a readout.
+        "delta_exact": _b64(delta.astype(np.float32).tobytes()),
+        "auc_exact": _b64(auc.astype(np.float32).tobytes()),
         "auc": _b64(_q8(np.abs(auc - 0.5), 0.0, amax)),
         "auc_max": amax,
         "frames_a": frames_a,
@@ -303,7 +314,13 @@ _HTML = r"""<!doctype html>
  button:hover{background:#2a2a2a}
  #tip{position:fixed;pointer-events:none;background:#000;border:1px solid #555;
       padding:5px 8px;border-radius:4px;font-size:12px;display:none;z-index:9}
- #picked{padding:0 14px 12px;color:#9c9}
+ #picked{padding:0 14px 14px}
+ #picked table{border-collapse:collapse;font-size:12px}
+ #picked td{padding:2px 10px 2px 0;vertical-align:top}
+ #picked .g{color:#9c9;font-weight:600}
+ #picked .n{color:#888}
+ #picked .ann{color:#7ab;font-size:11.5px}
+ #pickbar{padding:0 14px 6px;display:flex;gap:8px;align-items:center}
  code{color:#8bd}
  .note{color:#888;max-width:78ch;padding:0 14px 8px;font-size:12px}
  .hit{color:#ffd479}
@@ -324,14 +341,23 @@ _HTML = r"""<!doctype html>
 </header>
 <div class="note" id="meta"></div>
 <div class="panes" id="panes"></div>
+<div id="pickbar" style="display:none">
+  <b style="color:#9c9">picked genes</b>
+  <button id="pk-all">select all</button>
+  <button id="pk-expand">expand</button>
+  <button id="pk-del">delete</button>
+  <button id="pk-copy">copy list</button>
+  <span id="pk-count" style="color:#777"></span>
+</div>
 <div id="picked"></div>
 <div id="tip"></div>
 <script>
 let D = __PAYLOAD__;
 const dec = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 let perm, meanA, meanB, delta, auc, framesA, framesB, P, S, inv, names;
+let deltaX = null, aucX = null;        // exact values, for readouts only
 let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, strip=false;
-let frame=0, playing=true, picks=[], hit=-1;
+let frame=0, playing=true, picks=[], hit=-1;   // picks: {name, idx, on}
 const VIEW = 300;                      // on-screen size of each pane, in px
 const off = {};                        // offscreen S x S canvas per pane
 let panesSpec = [];
@@ -339,6 +365,8 @@ let panesSpec = [];
 function load(d){
   D = d;
   perm = new Int32Array(dec(D.perm).buffer);
+  deltaX = D.delta_exact ? new Float32Array(dec(D.delta_exact).buffer) : null;
+  aucX   = D.auc_exact   ? new Float32Array(dec(D.auc_exact).buffer)   : null;
   meanA = dec(D.mean_a); meanB = dec(D.mean_b);
   delta = dec(D.delta);  auc = dec(D.auc);
   framesA = D.frames_a.map(dec); framesB = D.frames_b.map(dec);
@@ -488,8 +516,8 @@ function hover(e, id){
   const f = toFeature(e, id);
   if (f<0 || f>=P){ tip.style.display='none'; return; }
   const nm = names ? names[f] : ('feature '+f);
-  const dv = ((delta[f]-127.5)/127.5*D.delta_max).toFixed(4);
-  const av = (0.5 + auc[f]/255*D.auc_max).toFixed(3);
+  const dv = deltaX ? deltaX[f].toFixed(4) : ((delta[f]-127.5)/127.5*D.delta_max).toFixed(2);
+  const av = aucX   ? aucX[f].toFixed(3)   : (0.5 + auc[f]/255*D.auc_max).toFixed(2);
   tip.innerHTML = '<b>'+nm+'</b><br>&#916; '+dv+'<br>AUC '+av;
   tip.style.left=(e.clientX+14)+'px'; tip.style.top=(e.clientY+14)+'px';
   tip.style.display='block';
@@ -499,10 +527,63 @@ function pick(e, id){
   const f = toFeature(e, id);
   if (f<0||f>=P) return;
   const nm = names ? names[f] : ('feature '+f);
-  if (!picks.includes(nm)) picks.push(nm);
-  document.getElementById('picked').innerHTML =
-    '<b>picked ('+picks.length+'):</b> <code>'+picks.join(', ')+'</code>';
+  if (!picks.some(p => p.name === nm)) picks.push({name:nm, idx:f, on:false});
+  drawPicks();
 }
+let expanded = false;
+function drawPicks(){
+  const bar = document.getElementById('pickbar');
+  const box = document.getElementById('picked');
+  bar.style.display = picks.length ? 'flex' : 'none';
+  document.getElementById('pk-count').textContent =
+    picks.length + ' picked, ' + picks.filter(p=>p.on).length + ' ticked';
+  if (!picks.length){ box.innerHTML=''; return; }
+  const ann = D.annotations || {};
+  box.innerHTML = '<table>' + picks.map((p,i) => {
+    const dv = deltaX ? deltaX[p.idx].toFixed(4)
+                      : ((delta[p.idx]-127.5)/127.5*D.delta_max).toFixed(2);
+    const av = aucX ? aucX[p.idx].toFixed(3)
+                    : (0.5 + auc[p.idx]/255*D.auc_max).toFixed(2);
+    let extra = '';
+    if (expanded){
+      const a = ann[p.name];
+      const bits = a ? Object.keys(a).map(k => k+' '+a[k]) : [];
+      bits.unshift('index '+p.idx);
+      extra = '<div class="ann">'+bits.join(' · ')+'</div>';
+    }
+    return '<tr><td><input type="checkbox" data-i="'+i+'"'+(p.on?' checked':'')+'></td>'+
+           '<td class="g">'+p.name+extra+'</td>'+
+           '<td class="n">&#916; '+dv+'</td><td class="n">AUC '+av+'</td></tr>';
+  }).join('') + '</table>';
+  box.querySelectorAll('input[type=checkbox]').forEach(cb => {
+    cb.addEventListener('change', ev => {
+      picks[+ev.target.dataset.i].on = ev.target.checked;
+      document.getElementById('pk-count').textContent =
+        picks.length + ' picked, ' + picks.filter(p=>p.on).length + ' ticked';
+    });
+  });
+}
+document.getElementById('pk-all').addEventListener('click', () => {
+  const every = picks.every(p => p.on);
+  picks.forEach(p => p.on = !every); drawPicks();
+});
+document.getElementById('pk-expand').addEventListener('click', e => {
+  expanded = !expanded; e.target.textContent = expanded ? 'collapse' : 'expand';
+  drawPicks();
+});
+document.getElementById('pk-del').addEventListener('click', () => {
+  const ticked = picks.filter(p => p.on).length;
+  picks = picks.filter(p => !p.on);          // delete only what is ticked
+  if (!ticked && picks.length) return;       // nothing ticked: do nothing
+  drawPicks();
+});
+document.getElementById('pk-copy').addEventListener('click', () => {
+  const sel = picks.filter(p=>p.on);
+  const list = (sel.length ? sel : picks).map(p=>p.name).join(', ');
+  navigator.clipboard && navigator.clipboard.writeText(list);
+  document.getElementById('pk-count').textContent = 'copied ' +
+    (sel.length ? sel.length : picks.length) + ' gene names';
+});
 function zoomAt(e, id){
   const r = off[id].vis.getBoundingClientRect();
   const x = (e.clientX-r.left)*(VIEW/r.width), y=(e.clientY-r.top)*(VIEW/r.height);
@@ -626,7 +707,7 @@ document.getElementById('clear').addEventListener('click', () => {
   // offscreen buffers and never called render(), so the highlight survived
   // until the next search or animation tick redrew over it.
   picks.length = 0;
-  document.getElementById('picked').innerHTML = '';
+  drawPicks();
   hit = -1;
   const f = document.getElementById('find');
   f.value = ''; f.style.color = '#ddd';
