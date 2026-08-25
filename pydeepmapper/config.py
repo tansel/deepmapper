@@ -68,6 +68,14 @@ class DeepMapperConfig:
     backbone: BackboneSpec = field(default_factory=BackboneSpec)
     augment: AugmentConfig = field(default_factory=AugmentConfig)
     seed: int = 0                       # base seed; pass t uses seed + t
+    # Features to drop before anything else happens. Names if feature_names is
+    # given, otherwise integer column indices. This is a refit on a smaller
+    # vocabulary, not a mask applied afterwards: the excluded genes take no
+    # part in imagification, training or attribution, so what replaces them is
+    # what the data offers next rather than what the first fit already chose.
+    # The usual reason is to ask whether a result survives without a suspect
+    # feature, and the answer is only meaningful if the model never sees it.
+    exclude_features: list = field(default_factory=list)
 
     def effective_max_tries(self) -> int:
         return self.max_tries if self.max_tries > 0 else self.n_passes

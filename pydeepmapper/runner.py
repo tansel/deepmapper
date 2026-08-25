@@ -63,6 +63,30 @@ def run(X, y, config: DeepMapperConfig, feature_names: Optional[List[str]] = Non
 
     X = np.asarray(X, dtype=np.float32)
     y = np.asarray(y).astype(np.int64)
+
+    if config.exclude_features:
+        want = set(config.exclude_features)
+        if feature_names is not None:
+            keep = [i for i, nm in enumerate(feature_names) if nm not in want]
+            dropped = [nm for nm in feature_names if nm in want]
+            missing = sorted(want - set(feature_names))
+        else:
+            keep = [i for i in range(X.shape[1]) if i not in want]
+            dropped = sorted(i for i in want if i < X.shape[1])
+            missing = sorted(i for i in want if i >= X.shape[1])
+        if not keep:
+            raise ValueError("exclude_features removes every feature")
+        if missing:
+            # Silently ignoring an unmatched name would let a typo look like a
+            # successful exclusion, which is the failure that matters here.
+            raise ValueError(
+                f"exclude_features not found in the data: {missing[:10]}"
+                + (f" and {len(missing) - 10} more" if len(missing) > 10 else ""))
+        X = X[:, keep]
+        if feature_names is not None:
+            feature_names = [feature_names[i] for i in keep]
+        log.info("excluded %d features, %d remain", len(dropped), X.shape[1])
+
     n_samples, n_features = X.shape
     num_classes = int(y.max()) + 1
     if torch.cuda.is_available():

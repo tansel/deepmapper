@@ -472,6 +472,8 @@ _HTML = r"""<!doctype html>
   <button id="pk-expand">expand</button>
   <button id="pk-del">delete</button>
   <button id="pk-copy">copy list</button>
+  <button id="pk-exclude" title="drop these genes from the grid and every filter below">exclude</button>
+  <button id="pk-unexclude" style="display:none">restore excluded</button>
   <button id="pk-ask">copy LLM question</button>
   <button id="pk-ask-live" style="display:none">ask</button>
   <button id="pk-gwas" style="display:none">GWAS</button>
@@ -493,6 +495,14 @@ let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, layout='model';
 // corner, which no random arrangement can show.
 const orders = {};
 let filterMode = 'all', aucMin = 0.5;
+// Genes taken out of consideration entirely. This is not dimming: an excluded
+// gene leaves the grid, leaves the AUC filter's denominator and leaves the
+// picked list. It cannot change the stored per-gene numbers, which were
+// computed once over the whole vocabulary, so excluding MALAT1 here does NOT
+// refit anything. For a real refit on a smaller vocabulary pass the same names
+// to DeepMapperConfig(exclude_features=[...]) and run again. The viewer says
+// so on screen rather than letting the two be confused.
+let excluded = new Set();
 // Minimum per-gene discrimination, as an AUC in [0.5, 1]. A gene qualifies on
 // |AUC - 0.5|, so a down-regulated gene at 0.33 counts as 0.67: direction is
 // not the question here, separation is. This composes with the class filter
@@ -508,7 +518,7 @@ function aucOf(f){
   return aucX ? Math.abs(aucX[f] - 0.5) : (auc[f] / 255) * D.auc_max;
 }
 function activeList(){
-  const k = 'act_' + filterMode + '_' + aucMin;
+  const k = 'act_' + filterMode + '_' + aucMin + '_x' + excluded.size;
   if (orders[k]) return orders[k];
   let list;
   if (filterMode === 'all' || !names){ list = Array.from({length:P}, (_,f)=>f); }
@@ -519,6 +529,7 @@ function activeList(){
     for (let f=0; f<P; f++) if (want.has(names[f])) list.push(f);
     if (!list.length) list = Array.from({length:P}, (_,f)=>f);
   }
+  if (excluded.size && names) list = list.filter(f => !excluded.has(names[f]));
   if (aucMin > 0.5){
     const cut = aucMin - 0.5;
     const kept = list.filter(f => aucOf(f) >= cut);
@@ -973,6 +984,30 @@ document.getElementById('pk-ask').addEventListener('click', () => {
   document.getElementById('pk-count').textContent =
     'copied a question about ' + use.length + ' genes (' + prompt.length + ' chars)';
 });
+document.getElementById('pk-exclude').addEventListener('click', () => {
+  const sel = picks.filter(p => p.on);
+  const take = sel.length ? sel : picks;
+  if (!take.length){ say('tick some genes, or pick some, first'); return; }
+  take.forEach(p => excluded.add(p.name));
+  picks = picks.filter(p => !excluded.has(p.name));
+  for (const k in orders) delete orders[k];       // every cached ordering is stale
+  document.getElementById('pk-unexclude').style.display = '';
+  drawPicks();
+  regrid();
+  say('<div class="hd">' + excluded.size + ' gene' + (excluded.size === 1 ? '' : 's') +
+      ' excluded</div>They are out of the grid and out of every filter below. ' +
+      'The deltas and AUCs shown were computed once over the whole vocabulary, ' +
+      'so this does not refit anything: to refit without them, pass the same ' +
+      'names to DeepMapperConfig(exclude_features=[...]).\n\n  ' +
+      [...excluded].join(', '));
+});
+document.getElementById('pk-unexclude').addEventListener('click', e => {
+  excluded.clear();
+  for (const k in orders) delete orders[k];
+  e.target.style.display = 'none';
+  regrid();
+  say('');
+});
 document.getElementById('pk-copy').addEventListener('click', () => {
   const sel = picks.filter(p=>p.on);
   const list = (sel.length ? sel : picks).map(p=>p.name).join(', ');
@@ -1101,7 +1136,8 @@ function regrid(){
     n.toLocaleString() + ' genes shown on a ' + sideFor() + '×' + sideFor() +
     ' grid · ' + D.n_samples.toLocaleString() + ' samples' +
     (aucMin > 0.5 ? ' · AUC \u2265 ' + aucMin.toFixed(2) +
-       ' keeps ' + n.toLocaleString() + ' of ' + P.toLocaleString() : '');
+       ' keeps ' + n.toLocaleString() + ' of ' + P.toLocaleString() : '') +
+    (excluded.size ? ' \u00b7 ' + excluded.size + ' excluded' : '');
   render();
 }
 document.getElementById('aucmin').addEventListener('input', e => {
