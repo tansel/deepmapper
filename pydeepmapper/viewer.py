@@ -458,6 +458,9 @@ _HTML = r"""<!doctype html>
     <option value="gene">gene order (1D)</option>
     <option value="auc">sorted by per-gene AUC</option>
     <option value="delta">sorted by mean difference</option>
+    <option value="cov0">flicker together (from pane 1)</option>
+    <option value="cov1">flicker together (from pane 2)</option>
+    <option value="covd">flicker together (from the difference)</option>
   </select></label>
   <button id="play">pause</button>
   <button id="reset">reset view</button>
@@ -503,6 +506,13 @@ let filterMode = 'all', aucMin = 0.5;
 // to DeepMapperConfig(exclude_features=[...]) and run again. The viewer says
 // so on screen rather than letting the two be confused.
 let excluded = new Set();
+// A layout change moves every gene at once, and a hard cut gives the eye no
+// way to follow where anything went. Interpolating the pixel coordinates
+// makes the move legible: a block of genes travelling together IS the
+// clustering, seen happening. Slow on purpose, because the information is in
+// the motion rather than in either endpoint.
+let anim = null;              // {from: Int32Array, to: Int32Array, t0, ms, sd}
+const MOVE_MS = 2600;
 // Minimum per-gene discrimination, as an AUC in [0.5, 1]. A gene qualifies on
 // |AUC - 0.5|, so a down-regulated gene at 0.33 counts as 0.67: direction is
 // not the question here, separation is. This composes with the class filter
@@ -552,6 +562,9 @@ function orderFor(mode){
     byPerm.forEach((f,r) => pos[f] = r);
   } else if (mode === 'gene'){
     act.forEach((f,r) => pos[f] = r);
+  } else if (mode.startsWith('cov')){
+    const which = mode === 'cov1' ? 1 : (mode === 'covd' ? 'd' : 0);
+    covOrder(which, act).forEach((f,r) => pos[f] = r);
   } else {
     const key = (mode === 'auc')
       ? (aucX ? f => Math.abs(aucX[f]-0.5) : f => Math.abs(auc[f]-127.5))
@@ -560,6 +573,69 @@ function orderFor(mode){
   }
   orders[k] = pos;
   return pos;
+}
+function covOrder(which, act){
+  // Put genes that flicker together next to each other.
+  //
+  // Each gene becomes a vector of its values across the frames of one pane.
+  // THE VECTOR IS CENTRED AND SCALED PER GENE FIRST, which is the whole point:
+  // without it the leading component is overall abundance and the layout
+  // collapses into a re-sort by expression level, which the delta layout
+  // already gives. Normalised, the component captures the SHAPE of the
+  // flicker, so two genes that rise and fall together land together whatever
+  // their levels.
+  //
+  // The covariance is over frames, not genes, so it is 24x24 whatever the
+  // vocabulary size, and one power iteration gives the leading direction
+  // cheaply. Projecting each gene onto it gives a scalar, and sorting by that
+  // scalar puts similar profiles adjacent.
+  const A = activeFrames(0), B = activeFrames(1);
+  const F = Math.min(A.length, B.length);
+  if (!F) return act.slice();
+  const val = (i, f) => which === 'd' ? (B[i][f] - A[i][f])
+                                      : (which === 1 ? B[i][f] : A[i][f]);
+  const n = act.length;
+  const V = new Float32Array(n * F);
+  for (let r = 0; r < n; r++){
+    const f = act[r];
+    let m = 0;
+    for (let i = 0; i < F; i++) m += val(i, f);
+    m /= F;
+    let s = 0;
+    for (let i = 0; i < F; i++){ const d = val(i, f) - m; V[r*F+i] = d; s += d*d; }
+    s = Math.sqrt(s);
+    if (s > 1e-9){ for (let i = 0; i < F; i++) V[r*F+i] /= s; }
+  }
+  const C = new Float64Array(F * F);
+  for (let r = 0; r < n; r++)
+    for (let i = 0; i < F; i++){
+      const vi = V[r*F+i];
+      if (vi === 0) continue;
+      for (let j = i; j < F; j++) C[i*F+j] += vi * V[r*F+j];
+    }
+  for (let i = 0; i < F; i++) for (let j = 0; j < i; j++) C[i*F+j] = C[j*F+i];
+  let w = new Float64Array(F).fill(1 / Math.sqrt(F));
+  for (let it = 0; it < 40; it++){
+    const u = new Float64Array(F);
+    for (let i = 0; i < F; i++){ let s = 0;
+      for (let j = 0; j < F; j++) s += C[i*F+j] * w[j]; u[i] = s; }
+    let nn = 0; for (let i = 0; i < F; i++) nn += u[i]*u[i];
+    nn = Math.sqrt(nn); if (nn < 1e-12) break;
+    for (let i = 0; i < F; i++) u[i] /= nn;
+    w = u;
+  }
+  const score = new Float64Array(n);
+  for (let r = 0; r < n; r++){ let s = 0;
+    for (let i = 0; i < F; i++) s += V[r*F+i] * w[i]; score[r] = s; }
+  const idx = Array.from({length:n}, (_,r)=>r).sort((a,b)=>score[a]-score[b]);
+  // Serpentine fill, so the last gene of a row sits above the first of the
+  // next. A plain row-major fill would break the chain at every row end.
+  const sd = sideFor(), out = new Array(n);
+  for (let r = 0; r < n; r++){
+    const row = Math.floor(r / sd), col = r % sd;
+    out[(row % 2 ? sd - 1 - col : col) + row * sd] = act[idx[r]];
+  }
+  return out.filter(v => v !== undefined);
 }
 function invFor(mode){
   const k = mode + '_' + filterMode + '_' + aucMin + '_inv';
@@ -646,8 +722,48 @@ function activeFrames(which){
   for (let i=0;i<fr.length;i++) if (conf[i] >= cut) keep.push(fr[i]);
   return keep.length ? keep : fr;
 }
+function easeInOut(u){ return u < 0.5 ? 2*u*u : 1 - Math.pow(-2*u + 2, 2)/2; }
+function livePos(){
+  // Pixel index per gene right now: the destination normally, an interpolated
+  // position mid-move. Collisions are possible in flight and the last write
+  // wins, which is what a crossfade looks like and is not worth resolving.
+  const dest = orderFor(layout);
+  if (!anim) return dest;
+  const el = performance.now() - anim.t0;
+  // Self-healing: requestAnimationFrame is throttled or paused in a
+  // backgrounded tab, so the driving loop can simply stop and leave the view
+  // frozen mid-flight. Expiring on the clock here means the layout is correct
+  // the next time anything repaints, whatever happened to the loop.
+  if (el >= anim.ms){ anim = null; return dest; }
+  const u = easeInOut(el / anim.ms);
+  const sd = anim.sd, out = new Int32Array(P).fill(-1);
+  for (let f = 0; f < P; f++){
+    const a0 = anim.from[f], a1 = anim.to[f];
+    if (a1 < 0){ continue; }
+    if (a0 < 0){ out[f] = a1; continue; }        // arriving: no origin to leave
+    const x0 = a0 % sd, y0 = (a0 / sd) | 0;
+    const x1 = a1 % sd, y1 = (a1 / sd) | 0;
+    const x = Math.round(x0 + (x1 - x0) * u), y = Math.round(y0 + (y1 - y0) * u);
+    out[f] = y * sd + x;
+  }
+  return out;
+}
+function startMove(nextLayout){   // render() repaints; the loop only drives time
+  const sd = sideFor();
+  const from = orderFor(layout).slice();
+  layout = nextLayout;
+  const to = orderFor(layout);
+  if (sideFor() !== sd){ anim = null; return; }   // grid resized: nothing to fly
+  anim = {from, to, t0: performance.now(), ms: MOVE_MS, sd};
+  (function step(){
+    if (!anim) return;
+    render();
+    if (performance.now() - anim.t0 >= anim.ms){ anim = null; render(); return; }
+    requestAnimationFrame(step);
+  })();
+}
 function paint(){                                     // redraw offscreen images
-  const ord = orderFor(layout);
+  const ord = livePos();
   const act = activeList(), sd = sideFor();
   // The dim threshold uses the same quantity the layout sorts by, so in a
   // sorted view the surviving pixels are one contiguous block rather than
@@ -1146,10 +1262,14 @@ document.getElementById('aucmin').addEventListener('input', e => {
   regrid();
 });
 document.getElementById('layout').addEventListener('change', e => {
-  layout = e.target.value;
   document.getElementById('dimwhat').innerHTML =
-    layout === 'auc' ? '|AUC&minus;0.5|' : '|&#916;|';
-  render();
+    e.target.value === 'auc' ? '|AUC&minus;0.5|' : '|&#916;|';
+  const src = document.getElementById('meta');
+  if (e.target.value.startsWith('cov'))
+    src.textContent = 'computing the flicker layout over ' +
+      activeList().length.toLocaleString() + ' genes ...';
+  // yield once so the message paints before the ordering blocks the thread
+  setTimeout(() => { startMove(e.target.value); regrid(); }, 0);
 });
 document.getElementById('play').addEventListener('click', e => {
   playing=!playing; e.target.textContent = playing?'pause':'play'; });
