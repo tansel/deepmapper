@@ -426,6 +426,9 @@ _HTML = r"""<!doctype html>
   <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
   <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
   <label>show <select id="filter"><option value="all">all genes</option></select></label>
+  <label title="keep only genes whose own AUC separates the classes at least this well, in either direction">
+    AUC &#8805; <input type="range" id="aucmin" min="500" max="1000" value="500" step="5">
+    <span id="aucminv">0.50</span></label>
   <label>layout <select id="layout">
     <option value="model">model arrangement</option>
     <option value="gene">gene order (1D)</option>
@@ -465,13 +468,23 @@ let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, layout='model';
 // arrangement the network saw; the sorted ones put the strongest genes in one
 // corner, which no random arrangement can show.
 const orders = {};
-let filterMode = 'all';
+let filterMode = 'all', aucMin = 0.5;
+// Minimum per-gene discrimination, as an AUC in [0.5, 1]. A gene qualifies on
+// |AUC - 0.5|, so a down-regulated gene at 0.33 counts as 0.67: direction is
+// not the question here, separation is. This composes with the class filter
+// rather than replacing it, and it rebuilds the grid the same way, which is
+// the point. Selecting on 0.5 admits every gene in the vocabulary, and most of
+// them are at chance.
 // The active set is the genes the filter admits. Filtering does not merely
 // hide: the grid is rebuilt over the survivors, so 500 non-coding genes are
 // drawn on a 23x23 grid rather than scattered over 251x251, which is the only
 // way they are big enough to see.
+function aucOf(f){
+  // exact where the payload carries it; the quantised map is |AUC-0.5| scaled
+  return aucX ? Math.abs(aucX[f] - 0.5) : (auc[f] / 255) * D.auc_max;
+}
 function activeList(){
-  const k = 'act_' + filterMode;
+  const k = 'act_' + filterMode + '_' + aucMin;
   if (orders[k]) return orders[k];
   let list;
   if (filterMode === 'all' || !names){ list = Array.from({length:P}, (_,f)=>f); }
@@ -482,12 +495,19 @@ function activeList(){
     for (let f=0; f<P; f++) if (want.has(names[f])) list.push(f);
     if (!list.length) list = Array.from({length:P}, (_,f)=>f);
   }
+  if (aucMin > 0.5){
+    const cut = aucMin - 0.5;
+    const kept = list.filter(f => aucOf(f) >= cut);
+    // An empty grid is worse than an honest one, so refuse to filter to nothing
+    // and let the status line report that the threshold was too high.
+    list = kept.length ? kept : list.slice(0, 1);
+  }
   orders[k] = list;
   return list;
 }
 function sideFor(){ return Math.max(1, Math.ceil(Math.sqrt(activeList().length))); }
 function orderFor(mode){
-  const k = mode + '_' + filterMode;
+  const k = mode + '_' + filterMode + '_' + aucMin;
   if (orders[k]) return orders[k];
   const act = activeList();
   const pos = new Int32Array(P).fill(-1);      // -1 = not in the active set
@@ -507,7 +527,7 @@ function orderFor(mode){
   return pos;
 }
 function invFor(mode){
-  const k = mode + '_' + filterMode + '_inv';
+  const k = mode + '_' + filterMode + '_' + aucMin + '_inv';
   if (orders[k]) return orders[k];
   const pos = orderFor(mode), sd = sideFor(), inv2 = new Int32Array(sd*sd).fill(-1);
   for (let f=0; f<P; f++) if (pos[f] >= 0) inv2[pos[f]] = f;
@@ -1046,13 +1066,24 @@ document.getElementById('conf').addEventListener('input', e => {
   confPct=+e.target.value; document.getElementById('confv').textContent=confPct+'%'; render(); });
 document.getElementById('filter').addEventListener('change', e => {
   filterMode = e.target.value;
+  regrid();
+});
+function regrid(){
   view = {scale:1, ox:0, oy:0};             // the grid changed size
   document.getElementById('zoom').value = 1;
   document.getElementById('zv').textContent = '1x';
+  const n = activeList().length;
   document.getElementById('meta').textContent =
-    activeList().length.toLocaleString() + ' genes shown on a ' + sideFor() + '×' +
-    sideFor() + ' grid · ' + D.n_samples.toLocaleString() + ' samples';
+    n.toLocaleString() + ' genes shown on a ' + sideFor() + '×' + sideFor() +
+    ' grid · ' + D.n_samples.toLocaleString() + ' samples' +
+    (aucMin > 0.5 ? ' · AUC \u2265 ' + aucMin.toFixed(2) +
+       ' keeps ' + n.toLocaleString() + ' of ' + P.toLocaleString() : '');
   render();
+}
+document.getElementById('aucmin').addEventListener('input', e => {
+  aucMin = (+e.target.value) / 1000;
+  document.getElementById('aucminv').textContent = aucMin.toFixed(2);
+  regrid();
 });
 document.getElementById('layout').addEventListener('change', e => {
   layout = e.target.value;
