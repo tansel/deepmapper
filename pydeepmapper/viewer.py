@@ -401,6 +401,12 @@ _HTML = r"""<!doctype html>
  #tip{position:fixed;pointer-events:none;background:#000;border:1px solid #555;
       padding:5px 8px;border-radius:4px;font-size:12px;display:none;z-index:9}
  #picked{padding:0 14px 14px}
+ #answer{padding:0 14px 18px;font-size:13px;line-height:1.5;color:#cfcfcf;
+         max-width:900px;white-space:pre-wrap}
+ #answer .hd{color:#9c9;font-weight:600;margin:10px 0 4px}
+ #answer .err{color:#e88}
+ #answer table{border-collapse:collapse;font-size:12px;margin-top:6px}
+ #answer td{padding:2px 10px 2px 0;vertical-align:top}
  #picked table{border-collapse:collapse;font-size:12px}
  #picked td{padding:2px 10px 2px 0;vertical-align:top}
  #picked .g{color:#9c9;font-weight:600}
@@ -440,11 +446,14 @@ _HTML = r"""<!doctype html>
   <button id="pk-del">delete</button>
   <button id="pk-copy">copy list</button>
   <button id="pk-ask">copy LLM question</button>
+  <button id="pk-ask-live" style="display:none">ask</button>
+  <button id="pk-gwas" style="display:none">GWAS</button>
   <input type="text" id="pk-context" placeholder="contrast, e.g. up in bortezomib vs vehicle"
          style="width:270px">
   <span id="pk-count" style="color:#777"></span>
 </div>
 <div id="picked"></div>
+<div id="answer"></div>
 <div id="tip"></div>
 <script>
 let D = __PAYLOAD__;
@@ -801,6 +810,90 @@ document.getElementById('pk-del').addEventListener('click', () => {
   picks = picks.filter(p => !p.on);          // delete only what is ticked
   if (!ticked && picks.length) return;       // nothing ticked: do nothing
   drawPicks();
+});
+// A local bioask server, if one is running, turns the copy-out buttons into
+// live ones. Without it nothing changes and the page stays a self-contained
+// file: the extra buttons simply never appear.
+let SRV = null;
+const ans = () => document.getElementById('answer');
+function say(html, cls){ ans().innerHTML = cls ? '<div class="'+cls+'">'+html+'</div>' : html; }
+function picked(){
+  const sel = picks.filter(p => p.on);
+  return sel.length ? sel : picks;
+}
+fetch('/api/health').then(r => r.ok ? r.json() : null).then(h => {
+  if (!h || !h.ok) return;
+  SRV = h;
+  if (h.llm && h.llm.enabled)
+    document.getElementById('pk-ask-live').style.display = '';
+  const g = document.getElementById('pk-gwas');
+  g.style.display = '';
+  if (h.gwas.catalog !== 'ready'){
+    g.disabled = true; g.title = 'GWAS catalogue is ' + h.gwas.catalog;
+    // it warms in the background, so look again rather than failing for good
+    const poll = setInterval(() => fetch('/api/health').then(r=>r.json()).then(x => {
+      if (x.gwas.catalog === 'ready'){ g.disabled = false; g.title=''; clearInterval(poll); }
+    }).catch(()=>clearInterval(poll)), 15000);
+  }
+}).catch(() => {});
+
+function rows_for(use){
+  return use.map(p => ({name: p.name,
+    delta: deltaX ? +deltaX[p.idx].toFixed(4) : null,
+    auc: aucX ? +aucX[p.idx].toFixed(4) : null}));
+}
+document.getElementById('pk-ask-live').addEventListener('click', e => {
+  const use = picked();
+  if (!use.length){ say('pick some genes first'); return; }
+  const ctx = document.getElementById('pk-context').value.trim() ||
+              (D.title + ' (' + D.class_names[1] + ' vs ' + D.class_names[0] + ')');
+  const stats = {};
+  rows_for(use).forEach(r => { stats[r.name] = {delta: r.delta, auc: r.auc}; });
+  e.target.disabled = true;
+  say('<div class="hd">asking about ' + use.length + ' genes</div>' +
+      'this takes 20 to 60 seconds.');
+  fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({genes: use.map(p=>p.name), context: ctx, stats: stats})})
+   .then(r => r.json()).then(d => {
+      e.target.disabled = false;
+      if (d.error){ say('the call failed: ' + d.error, 'err'); return; }
+      const m = d.meta || {};
+      say('<div class="hd">' + (m.model||'') + ', ' + (m.seconds||'?') + 's' +
+          (m.truncated ? ', truncated' : '') + '</div>' + d.markdown);
+   }).catch(err => { e.target.disabled = false; say('the call failed: '+err, 'err'); });
+});
+document.getElementById('pk-gwas').addEventListener('click', e => {
+  const use = picked();
+  if (!use.length){ say('pick some genes first'); return; }
+  e.target.disabled = true;
+  say('<div class="hd">looking up ' + use.length + ' genes in the GWAS Catalog</div>');
+  fetch('/api/gwas', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({genes: use.map(p=>p.name)})})
+   .then(r => r.json()).then(d => {
+      e.target.disabled = false;
+      if (d.error){ say(d.error, 'err'); return; }
+      const c = d.controls, t = c.trait_baseline, n = c.density_null;
+      let h = '<div class="hd">' + d.n_loci + ' loci, ' +
+              d.n_associations.toLocaleString() + ' associations</div>';
+      h += '<b>Controls, read these first.</b>\n';
+      h += '  trait mix ' + (100*t.fraction_in_set).toFixed(1) + '% of the set vs ' +
+           (100*t.fraction_catalogue_wide).toFixed(1) + '% catalogue-wide: ' + t.verdict + '\n';
+      h += '  density   ' + n.loci_above_p95 + ' loci above the size-matched p95 of ' +
+           n.null_p95 + '/Mb, ' + n.expected_by_chance + ' expected by chance\n';
+      h += '  size      r = ' + c.size_confound.pearson_log_span_vs_log_gws_hits +
+           ' between log gene-model span and log hit count\n';
+      const sk = Object.keys(d.skipped||{});
+      if (sk.length) h += '  skipped   ' + sk.map(k=>k+' ('+d.skipped[k]+')').join('; ') + '\n';
+      const gw = d.genome_wide || [];
+      h += '<div class="hd">genome-wide significant and trait-relevant (' + gw.length +
+           '), candidates only</div>';
+      h += '<table>' + gw.slice(0,60).map(x =>
+        '<tr><td>'+x.locus+'</td><td>'+x.snp+'</td><td>p='+x.p+'</td><td>'+
+        x.trait.slice(0,70)+'</td></tr>').join('') + '</table>';
+      if (gw.length > 60) h += '\n  (' + (gw.length-60) + ' more, not shown)';
+      h += '\n\n' + (d.caveats||[]).map(c => '  NOTE: ' + c).join('\n');
+      say(h);
+   }).catch(err => { e.target.disabled = false; say('the lookup failed: '+err, 'err'); });
 });
 document.getElementById('pk-ask').addEventListener('click', () => {
   // Build the bioask gene-set prompt here, from the framing the library put in
