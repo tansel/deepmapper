@@ -67,17 +67,41 @@ log = logging.getLogger("pydeepmapper.viewer")
 
 
 def _auc_per_feature(X: np.ndarray, y: np.ndarray) -> np.ndarray:
-    """Univariate AUC per column, via rank sums. Ties handled by average rank."""
+    """Univariate AUC per column: P(a class-1 sample exceeds a class-0 sample),
+    with ties counted as half.
+
+    Ties are the whole difficulty here and getting them wrong is not subtle. In
+    sparse expression data most of a column is zeros, so if tied values are
+    ranked by row order, and the rows arrive with the classes in blocks, every
+    zero in class 1 outranks every zero in class 0 and the AUC goes to 1.0 for
+    almost every gene. That is what a stable argsort does, and it produced
+    exactly that: 62,600 of 62,710 genes above 0.99 on a contrast whose deltas
+    were unremarkable. Average ranks fix it and make the result independent of
+    row order, which is the property it should have had all along.
+    """
     n1 = int((y == 1).sum()); n0 = int((y == 0).sum())
     if n1 == 0 or n0 == 0:
         return np.full(X.shape[1], 0.5)
+    n = X.shape[0]
+    idx = np.arange(n)[:, None]
     out = np.empty(X.shape[1])
     for lo in range(0, X.shape[1], 2000):
         blk = X[:, lo:lo + 2000]
         order = np.argsort(blk, axis=0, kind="stable")
-        ranks = np.empty_like(order, dtype=np.float64)
-        rows = np.arange(blk.shape[0])[:, None]
-        np.put_along_axis(ranks, order, np.broadcast_to(rows + 1.0, order.shape), axis=0)
+        s = np.take_along_axis(blk, order, axis=0)
+        # A tie group runs from `first` to `last` in the sorted column, and its
+        # average 1-based rank is the midpoint of that span.
+        new = np.empty(s.shape, dtype=bool)
+        new[0] = True
+        new[1:] = s[1:] != s[:-1]
+        first = np.maximum.accumulate(np.where(new, idx, 0), axis=0)
+        endg = np.empty_like(new)
+        endg[:-1] = new[1:]
+        endg[-1] = True
+        last = np.minimum.accumulate(np.where(endg, idx, n - 1)[::-1], axis=0)[::-1]
+        avg = (first + last) / 2.0 + 1.0
+        ranks = np.empty(s.shape, dtype=np.float64)
+        np.put_along_axis(ranks, order, avg, axis=0)
         u = ranks[y == 1].sum(axis=0) - n1 * (n1 + 1) / 2.0
         out[lo:lo + 2000] = u / (n1 * n0)
     return out
