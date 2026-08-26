@@ -358,6 +358,12 @@ def build(X, y, feature_names: Optional[Sequence[str]] = None,
                          for k, v in (gene_classes or {}).items()},
         "mean_a": _b64(_q8(mean_a, lo, float(np.percentile(mean_a, 99.5)) or hi)),
         "mean_b": _b64(_q8(mean_b, lo, float(np.percentile(mean_b, 99.5)) or hi)),
+        # The ceiling the two arrays above were quantised over, which is NOT
+        # value_range: that one belongs to the frames. Recorded because a
+        # reader who dequantises with the wrong ceiling gets a plausible
+        # abundance that is off by a constant factor and no error anywhere.
+        "mean_range": [lo, float(np.percentile(mean_a, 99.5)) or hi,
+                       float(np.percentile(mean_b, 99.5)) or hi],
         "delta": _b64(_q8(delta, -dmax, dmax)),
         "delta_max": dmax,
         # Exact values for the tooltip and the picked list. The uint8 arrays
@@ -481,6 +487,8 @@ _HTML = r"""<!doctype html>
   <button id="pk-unexclude" style="display:none">restore excluded</button>
   <button id="pk-ask">copy LLM question</button>
   <button id="pk-ask-live" style="display:none">ask</button>
+  <button id="pk-interpret" style="display:none"
+          title="resolve these genes to names, positions, structural classes and GWAS overlap, then interpret those findings">interpret</button>
   <button id="pk-gwas" style="display:none">GWAS</button>
   <input type="text" id="pk-context" placeholder="contrast, e.g. up in bortezomib vs vehicle"
          style="width:270px">
@@ -1004,8 +1012,10 @@ function picked(){
 fetch('/api/health').then(r => r.ok ? r.json() : null).then(h => {
   if (!h || !h.ok) return;
   SRV = h;
-  if (h.llm && h.llm.enabled)
+  if (h.llm && h.llm.enabled){
     document.getElementById('pk-ask-live').style.display = '';
+    document.getElementById('pk-interpret').style.display = '';
+  }
   document.getElementById('dm-run').style.display = '';
   const g = document.getElementById('pk-gwas');
   g.style.display = '';
@@ -1034,7 +1044,8 @@ document.getElementById('pk-ask-live').addEventListener('click', e => {
   say('<div class="hd">asking about ' + use.length + ' genes</div>' +
       'this takes 20 to 60 seconds.');
   fetch('/api/ask', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({genes: use.map(p=>p.name), context: ctx, stats: stats})})
+    body: JSON.stringify({genes: use.map(p=>p.name), context: ctx, stats: stats,
+                          max_tokens: 2000})})
    .then(r => r.json()).then(d => {
       e.target.disabled = false;
       if (d.error){ say('the call failed: ' + d.error, 'err'); return; }
@@ -1042,6 +1053,70 @@ document.getElementById('pk-ask-live').addEventListener('click', e => {
       say('<div class="hd">' + (m.model||'') + ', ' + (m.seconds||'?') + 's' +
           (m.truncated ? ', truncated' : '') + '</div>' + d.markdown);
    }).catch(err => { e.target.disabled = false; say('the call failed: '+err, 'err'); });
+});
+document.getElementById('pk-interpret').addEventListener('click', e => {
+  // The longer sibling of "ask". That one sends the symbols and asks what they
+  // have in common, which fails on a locus nobody has characterised. This
+  // resolves the set first, on the server, and asks the model to interpret
+  // what the lookups found. It runs for minutes, so it is a job with stages
+  // rather than one request, and the evidence is shown whether or not the
+  // model ever answers: the lookups are the durable part.
+  const use = picked();
+  if (!use.length){ say('pick some genes first'); return; }
+  const ctx = document.getElementById('pk-context').value.trim() ||
+              (D.title + ' (' + D.class_names[1] + ' vs ' + D.class_names[0] + ')');
+  const stats = {};
+  rows_for(use).forEach(r => { stats[r.name] = {delta: r.delta, auc: r.auc}; });
+  e.target.disabled = true;
+  // Send the whole measured vocabulary as the background, not just the
+  // selection. Without it the server can only describe which classes the set
+  // contains, which is a description of what was selected and says nothing.
+  // With it, each class is tested against non-members matched on abundance and
+  // biotype, which is the one part of the report selection cannot manufacture.
+  // Abundance goes over as the raw 0 to 255 code, undequantised on purpose.
+  // The null matches within a tolerance proportional to the value, so a
+  // monotone code with a zero at zero gives the same matches as the real
+  // number, and there is no scale to get wrong. Dequantising with
+  // value_range would be wrong anyway: mean_a is quantised over its own
+  // 99.5th percentile, which is a different ceiling.
+  let bg = null;
+  if (deltaX && meanA && names){
+    const n = names.length;
+    const dl = new Array(n), mn = new Array(n);
+    for (let i = 0; i < n; i++){ dl[i] = deltaX[i]; mn[i] = meanA[i]; }
+    bg = {genes: names, delta: dl, mean: mn, mean_is_code: true};
+  }
+  say('<div class="hd">interpreting ' + use.length + ' genes</div>starting');
+  fetch('/api/interpret', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({genes: use.map(p=>p.name), context: ctx, stats: stats,
+                          background: bg})})
+   .then(r => r.json()).then(d => {
+      if (d.error){ e.target.disabled = false; say(d.error, 'err'); return; }
+      const t0 = Date.now();
+      const poll = setInterval(() => {
+        fetch('/api/job/' + d.job).then(r => r.json()).then(j => {
+          const el = ((Date.now()-t0)/1000).toFixed(0);
+          if (j.state === 'running'){
+            say('<div class="hd">interpreting ' + d.n_genes + ' genes, ' + el +
+                's</div>' + (j.stage || ''));
+            return;
+          }
+          clearInterval(poll); e.target.disabled = false;
+          let h = '<div class="hd">' + d.n_genes + ' genes, ' +
+                  (j.seconds || el) + 's</div>';
+          if (j.state === 'failed'){ say(h + j.error, 'err'); return; }
+          if (j.markdown) h += j.markdown + '\n\n';
+          else if (j.error) h += '<div class="err">the model call failed: ' +
+                                 j.error + '</div>\n';
+          h += '<div class="hd">the findings this rests on</div>' +
+               '<pre style="white-space:pre-wrap">' +
+               (j.evidence||'').replace(/[&<>]/g, c =>
+                 ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) + '</pre>';
+          say(h);
+        }).catch(err => { clearInterval(poll); e.target.disabled = false;
+                          say('lost the job: ' + err, 'err'); });
+      }, 2500);
+   }).catch(err => { e.target.disabled = false; say('failed: ' + err, 'err'); });
 });
 document.getElementById('pk-gwas').addEventListener('click', e => {
   const use = picked();
