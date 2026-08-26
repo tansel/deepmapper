@@ -76,6 +76,11 @@ class DeepMapperConfig:
     # The usual reason is to ask whether a result survives without a suspect
     # feature, and the answer is only meaningful if the model never sees it.
     exclude_features: list = field(default_factory=list)
+    # The complement: run on THESE features only. Applied before
+    # exclude_features, so the two compose and you can take a class and then
+    # drop members of it. Empty means every feature, which is the default and
+    # the only behaviour before this existed.
+    include_features: list = field(default_factory=list)
 
     def effective_max_tries(self) -> int:
         return self.max_tries if self.max_tries > 0 else self.n_passes

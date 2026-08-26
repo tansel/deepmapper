@@ -14,9 +14,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Optional
 
+import logging
+
 from . import accumulate as acc
 from . import attribution, backbones
 from .augment import make_train_transform
+
+log = logging.getLogger("pydeepmapper")
 from .config import DeepMapperConfig
 from .earlystop import EarlyStopper
 from .transform import permutation, to_images
@@ -63,6 +67,27 @@ def run(X, y, config: DeepMapperConfig, feature_names: Optional[List[str]] = Non
 
     X = np.asarray(X, dtype=np.float32)
     y = np.asarray(y).astype(np.int64)
+
+    if config.include_features:
+        want = list(dict.fromkeys(config.include_features))   # keep caller order
+        if feature_names is not None:
+            have = {nm: i for i, nm in enumerate(feature_names)}
+            missing = [w for w in want if w not in have]
+            keep = [have[w] for w in want if w in have]
+        else:
+            missing = [w for w in want if not (isinstance(w, int)
+                                               and 0 <= w < X.shape[1])]
+            keep = [w for w in want if w not in missing]
+        if missing:
+            raise ValueError(
+                f"include_features not found in the data: {missing[:10]}"
+                + (f" and {len(missing) - 10} more" if len(missing) > 10 else ""))
+        if not keep:
+            raise ValueError("include_features selects no feature")
+        X = X[:, keep]
+        if feature_names is not None:
+            feature_names = [feature_names[i] for i in keep]
+        log.info("kept %d requested features", X.shape[1])
 
     if config.exclude_features:
         want = set(config.exclude_features)

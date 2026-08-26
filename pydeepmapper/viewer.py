@@ -449,7 +449,9 @@ _HTML = r"""<!doctype html>
   <label>dim below <span id="dimwhat">|&#916;|</span> <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
   <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
   <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
-  <label>show <select id="filter"><option value="all">all genes</option></select></label>
+  <label title="ctrl-click or drag to pick several classes; picking all of them is the same as picking none">
+    show <select id="filter" multiple size="1" style="height:26px;min-width:150px"></select></label>
+  <button id="dm-run" style="display:none" title="send the genes currently shown to DeepMapper">run DeepMapper on these</button>
   <label title="keep only genes whose own AUC separates the classes at least this well, in either direction">
     AUC &#8805; <input type="range" id="aucmin" min="500" max="1000" value="500" step="5">
     <span id="aucminv">0.50</span></label>
@@ -497,7 +499,10 @@ let view = {scale:1, ox:0, oy:0}, thr=20, confPct=100, layout='model';
 // arrangement the network saw; the sorted ones put the strongest genes in one
 // corner, which no random arrangement can show.
 const orders = {};
-let filterMode = 'all', aucMin = 0.5;
+// Several classes at once, unioned. Every class selected is the same as none
+// selected, which is why 'all' is not an option in the list: it would be a
+// fifth thing meaning what the other four already mean together.
+let filterSet = new Set(), aucMin = 0.5;
 // Genes taken out of consideration entirely. This is not dimming: an excluded
 // gene leaves the grid, leaves the AUC filter's denominator and leaves the
 // picked list. It cannot change the stored per-gene numbers, which were
@@ -527,14 +532,17 @@ function aucOf(f){
   // exact where the payload carries it; the quantised map is |AUC-0.5| scaled
   return aucX ? Math.abs(aucX[f] - 0.5) : (auc[f] / 255) * D.auc_max;
 }
+function filterKey(){ return [...filterSet].sort().join('+') || 'all'; }
 function activeList(){
-  const k = 'act_' + filterMode + '_' + aucMin + '_x' + excluded.size;
+  const k = 'act_' + filterKey() + '_' + aucMin + '_x' + excluded.size;
   if (orders[k]) return orders[k];
   let list;
-  if (filterMode === 'all' || !names){ list = Array.from({length:P}, (_,f)=>f); }
-  else {
-    const cls = (D.gene_classes || {})[filterMode] || [];
-    const want = new Set(cls);
+  const nCls = Object.keys(D.gene_classes || {}).length;
+  if (!filterSet.size || filterSet.size === nCls || !names){
+    list = Array.from({length:P}, (_,f)=>f);
+  } else {
+    const want = new Set();
+    for (const c of filterSet) for (const g of (D.gene_classes||{})[c]||[]) want.add(g);
     list = [];
     for (let f=0; f<P; f++) if (want.has(names[f])) list.push(f);
     if (!list.length) list = Array.from({length:P}, (_,f)=>f);
@@ -552,7 +560,7 @@ function activeList(){
 }
 function sideFor(){ return Math.max(1, Math.ceil(Math.sqrt(activeList().length))); }
 function orderFor(mode){
-  const k = mode + '_' + filterMode + '_' + aucMin;
+  const k = mode + '_' + filterKey() + '_' + aucMin;
   if (orders[k]) return orders[k];
   const act = activeList();
   const pos = new Int32Array(P).fill(-1);      // -1 = not in the active set
@@ -638,7 +646,7 @@ function covOrder(which, act){
   return out.filter(v => v !== undefined);
 }
 function invFor(mode){
-  const k = mode + '_' + filterMode + '_' + aucMin + '_inv';
+  const k = mode + '_' + filterKey() + '_' + aucMin + '_inv';
   if (orders[k]) return orders[k];
   const pos = orderFor(mode), sd = sideFor(), inv2 = new Int32Array(sd*sd).fill(-1);
   for (let f=0; f<P; f++) if (pos[f] >= 0) inv2[pos[f]] = f;
@@ -683,10 +691,11 @@ function load(d){
     {id:'u',  title:'per-gene AUC (individual discrimination)', kind:'auc'},
   ];
   const fsel = document.getElementById('filter');
-  fsel.innerHTML = '<option value="all">all genes (' + P.toLocaleString() + ')</option>' +
-    Object.keys(D.gene_classes || {}).map(k =>
+  fsel.innerHTML = Object.keys(D.gene_classes || {}).map(k =>
       '<option value="'+k+'">'+k+' ('+(D.gene_classes[k]||[]).length+')</option>').join('');
-  filterMode = 'all';
+  fsel.size = Math.min(5, Math.max(2, fsel.options.length));
+  fsel.style.height = '';
+  filterSet.clear();
   buildPanes(); view={scale:1,ox:0,oy:0}; render();
 }
 
@@ -997,6 +1006,7 @@ fetch('/api/health').then(r => r.ok ? r.json() : null).then(h => {
   SRV = h;
   if (h.llm && h.llm.enabled)
     document.getElementById('pk-ask-live').style.display = '';
+  document.getElementById('dm-run').style.display = '';
   const g = document.getElementById('pk-gwas');
   g.style.display = '';
   if (h.gwas.catalog !== 'ready'){
@@ -1099,6 +1109,35 @@ document.getElementById('pk-ask').addEventListener('click', () => {
   navigator.clipboard && navigator.clipboard.writeText(prompt);
   document.getElementById('pk-count').textContent =
     'copied a question about ' + use.length + ' genes (' + prompt.length + ' chars)';
+});
+document.getElementById('dm-run').addEventListener('click', e => {
+  // Send the genes CURRENTLY SHOWN, which is the class selection, the AUC
+  // threshold and any exclusions already composed. What you see is what gets
+  // analysed, which is the point of doing this from the viewer rather than
+  // from a config file.
+  const act = activeList();
+  if (!act.length){ say('nothing is selected'); return; }
+  const genes = names ? act.map(f => names[f]) : act;
+  const classes = filterSet.size ? [...filterSet] : ['all'];
+  e.target.disabled = true;
+  say('<div class="hd">sending ' + genes.length.toLocaleString() + ' genes</div>');
+  fetch('/api/deepmapper', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({genes, classes, auc_min: aucMin,
+                          excluded: [...excluded], title: D.title})})
+   .then(r => r.json()).then(d => {
+      e.target.disabled = false;
+      if (d.error){ say(d.error, 'err'); return; }
+      let h = '<div class="hd">' + d.n_genes.toLocaleString() + ' genes saved</div>';
+      h += 'classes: ' + classes.join(' + ') +
+           (aucMin > 0.5 ? ', AUC \u2265 ' + aucMin.toFixed(2) : '') +
+           (excluded.size ? ', ' + excluded.size + ' excluded' : '') + '\n';
+      h += 'written to ' + d.path + '\n\n';
+      h += d.launched
+        ? 'DeepMapper started, job ' + d.job + '. Poll /api/job/' + d.job + '.'
+        : 'No matrix is configured on this server, so nothing was run. Use the '
+          + 'list where the data lives:\n\n' + d.howto;
+      say(h);
+   }).catch(err => { e.target.disabled = false; say('failed: ' + err, 'err'); });
 });
 document.getElementById('pk-exclude').addEventListener('click', () => {
   const sel = picks.filter(p => p.on);
@@ -1240,7 +1279,7 @@ document.getElementById('thr').addEventListener('input', e => {
 document.getElementById('conf').addEventListener('input', e => {
   confPct=+e.target.value; document.getElementById('confv').textContent=confPct+'%'; render(); });
 document.getElementById('filter').addEventListener('change', e => {
-  filterMode = e.target.value;
+  filterSet = new Set([...e.target.selectedOptions].map(o => o.value));
   regrid();
 });
 function regrid(){
@@ -1253,7 +1292,9 @@ function regrid(){
     ' grid · ' + D.n_samples.toLocaleString() + ' samples' +
     (aucMin > 0.5 ? ' · AUC \u2265 ' + aucMin.toFixed(2) +
        ' keeps ' + n.toLocaleString() + ' of ' + P.toLocaleString() : '') +
-    (excluded.size ? ' \u00b7 ' + excluded.size + ' excluded' : '');
+    (excluded.size ? ' \u00b7 ' + excluded.size + ' excluded' : '') +
+    (filterSet.size && filterSet.size !== Object.keys(D.gene_classes||{}).length
+       ? ' \u00b7 ' + [...filterSet].join(' + ') : '');
   render();
 }
 document.getElementById('aucmin').addEventListener('input', e => {
