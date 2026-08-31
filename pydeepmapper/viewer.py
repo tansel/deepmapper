@@ -473,6 +473,8 @@ _HTML = r"""<!doctype html>
   <button id="play">pause</button>
   <button id="reset">reset view</button>
   <button id="clear">clear picks</button>
+  <button id="snap" title="save the panes exactly as they look now, with the settings that produced them, as a PNG">snapshot</button>
+  <button id="rec" title="record the panes while the frames play, as a WebM">record</button>
   <span style="color:#777">drag a box to zoom · shift-drag to pan · wheel to zoom · click a pixel to pick</span>
 </header>
 <div class="note" id="meta"></div>
@@ -1420,6 +1422,89 @@ document.getElementById('thrv').textContent = thr+'%';
 document.getElementById('confv').textContent = confPct+'%';
 if (D) load(D); else document.getElementById('meta').textContent =
   'No data embedded. Choose a payload .json with the file control above.';
+// ---- snapshot and recording -------------------------------------------------
+// A figure reconstructed from the payload in another tool is not the same thing
+// as what the viewer showed: the dim threshold, the top-confidence filter and the
+// layout all change the picture, and none of them is stored in the payload. So
+// the export stamps the settings onto the image. A snapshot is then reproducible
+// by reading its own caption.
+function settingsLine(){
+  const names = {model:'model arrangement', gene:'gene order', auc:'sorted by AUC',
+                 delta:'sorted by mean difference', cov0:'flicker, pane 1',
+                 cov1:'flicker, pane 2', covd:'flicker, difference'};
+  const n = (typeof activeList === 'function') ? activeList().length : 0;
+  return 'dim below ' + thr + '%  ·  top ' + confPct + '% confidence  ·  ' +
+         (names[layout] || layout) + '  ·  ' + n.toLocaleString() + ' genes active' +
+         '  ·  frame ' + frame;
+}
+function composite(target){
+  const ids = Object.keys(off);
+  const pad = 10, cap = 34, lab = 18;
+  const w = ids.length * (VIEW + pad) + pad;
+  const h = VIEW + pad * 2 + cap + lab;
+  if (target.width !== w || target.height !== h){ target.width = w; target.height = h; }
+  const g = target.getContext('2d');
+  g.fillStyle = '#111'; g.fillRect(0, 0, w, h);
+  g.textBaseline = 'top';
+  ids.forEach((id, i) => {
+    const x = pad + i * (VIEW + pad);
+    g.fillStyle = '#9c9'; g.font = '12px system-ui, sans-serif';
+    g.fillText(off[id].spec.title, x, pad);
+    g.drawImage(off[id].vis, x, pad + lab);
+  });
+  g.fillStyle = '#888'; g.font = '12px system-ui, sans-serif';
+  g.fillText(settingsLine(), pad, pad + lab + VIEW + 8);
+  const ttl = document.getElementById('ttl');
+  g.fillStyle = '#666'; g.font = '11px system-ui, sans-serif';
+  g.fillText((ttl ? ttl.textContent : 'DeepViewer'), pad, pad + lab + VIEW + 24);
+  return target;
+}
+function stamp(){
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + p(d.getMonth()+1) + p(d.getDate()) + '-' +
+         p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+function saveBlob(blob, name){
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+document.getElementById('snap').addEventListener('click', () => {
+  const c = composite(document.createElement('canvas'));
+  c.toBlob(b => saveBlob(b, 'deepviewer-' + stamp() + '.png'), 'image/png');
+});
+let recorder = null, recCanvas = null, recTimer = null;
+document.getElementById('rec').addEventListener('click', e => {
+  if (recorder){
+    clearInterval(recTimer); recTimer = null;
+    recorder.stop(); recorder = null;
+    e.target.textContent = 'record'; e.target.style.color = '';
+    return;
+  }
+  if (typeof MediaRecorder === 'undefined'){
+    alert('This browser has no MediaRecorder, so recording is unavailable. ' +
+          'Snapshot still works.');
+    return;
+  }
+  recCanvas = document.createElement('canvas');
+  composite(recCanvas);
+  const stream = recCanvas.captureStream(15);
+  const types = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const mime = types.find(m => MediaRecorder.isTypeSupported(m)) || '';
+  recorder = new MediaRecorder(stream, mime ? {mimeType: mime} : undefined);
+  const chunks = [];
+  recorder.ondataavailable = ev => { if (ev.data.size) chunks.push(ev.data); };
+  recorder.onstop = () => saveBlob(new Blob(chunks, {type:'video/webm'}),
+                                   'deepviewer-' + stamp() + '.webm');
+  recorder.start();
+  // composite on its own timer: the pane canvases are redrawn by render(), and
+  // captureStream only samples what has been painted since the last frame.
+  recTimer = setInterval(() => composite(recCanvas), 1000/15);
+  e.target.textContent = 'stop'; e.target.style.color = '#f77';
+});
+
 let speed = 600, timer = null;
 function retime(){
   if (timer) clearInterval(timer);
