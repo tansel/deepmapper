@@ -450,6 +450,11 @@ _HTML = r"""<!doctype html>
 <header>
   <h1 id="ttl">DeepViewer</h1>
   <label>file <input type="file" id="file" accept=".json"></label>
+  <span id="pairpick" style="display:none">
+    <label>contrast <select id="sideA" style="min-width:150px"></select></label>
+    <label>vs <select id="sideB" style="min-width:150px"></select></label>
+    <span id="pairmsg" style="color:#a77"></span>
+  </span>
   <label>find gene <input type="text" id="find" placeholder="e.g. HSPA8"></label>
   <label>zoom <input type="range" id="zoom" min="1" max="24" step="0.5" value="1"><span id="zv">1x</span></label>
   <label>dim below <span id="dimwhat">|&#916;|</span> <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
@@ -1422,6 +1427,117 @@ document.getElementById('thrv').textContent = thr+'%';
 document.getElementById('confv').textContent = confPct+'%';
 if (D) load(D); else document.getElementById('meta').textContent =
   'No data embedded. Choose a payload .json with the file control above.';
+// ---- contrast picking ------------------------------------------------------
+// The payloads for one cell line share an arrangement, so a pixel is the same
+// gene in every one and flipping between them is meaningful. This turns that
+// into two dropdowns: choose what goes on each side.
+//
+// Only pairs that were actually built can be shown. A difference between two
+// arbitrary conditions could be computed here from their means, but the
+// univariate AUC could not, because that needs every cell and the payload
+// carries a sample of frames. Offering a pair whose AUC pane would be wrong is
+// worse than saying the pair does not exist, so unbuilt pairs are refused by
+// name.
+let INDEX = null;
+function flipPayload(d){
+  // Orientation is a presentation choice, not a fact about the data. delta is
+  // stored centred on 127.5 so it mirrors; auc_exact becomes 1 - auc; the
+  // display auc is |auc - 0.5|, already folded, so it does not change.
+  const inv = s => {
+    const b = atob(s), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = 255 - b.charCodeAt(i);
+    let out = ''; for (let i = 0; i < u.length; i++) out += String.fromCharCode(u[i]);
+    return btoa(out);
+  };
+  const negF32 = s => {
+    const b = atob(s), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    const f = new Float32Array(u.buffer);
+    for (let i = 0; i < f.length; i++) f[i] = -f[i];
+    let out = ''; const v = new Uint8Array(f.buffer);
+    for (let i = 0; i < v.length; i++) out += String.fromCharCode(v[i]);
+    return btoa(out);
+  };
+  const oneMinus = s => {
+    const b = atob(s), u = new Uint8Array(b.length);
+    for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+    const f = new Float32Array(u.buffer);
+    for (let i = 0; i < f.length; i++) f[i] = 1 - f[i];
+    let out = ''; const v = new Uint8Array(f.buffer);
+    for (let i = 0; i < v.length; i++) out += String.fromCharCode(v[i]);
+    return btoa(out);
+  };
+  const o = Object.assign({}, d);
+  o.class_names = [d.class_names[1], d.class_names[0]];
+  o.n_class = [d.n_class[1], d.n_class[0]];
+  o.mean_a = d.mean_b; o.mean_b = d.mean_a;
+  o.frames_a = d.frames_b; o.frames_b = d.frames_a;
+  if (d.conf_a && d.conf_b){ o.conf_a = d.conf_b; o.conf_b = d.conf_a; }
+  o.delta = inv(d.delta);
+  if (d.delta_exact) o.delta_exact = negF32(d.delta_exact);
+  if (d.auc_exact) o.auc_exact = oneMinus(d.auc_exact);
+  o.title = (d.title || '') + ' [sides swapped]';
+  return o;
+}
+function conditionsOf(idx){
+  const s = new Set();
+  for (const c of idx.contrasts){ s.add(c.class_0); s.add(c.class_1); }
+  return [...s].sort();
+}
+function findPair(a, b){
+  for (const c of INDEX.contrasts){
+    if (c.class_0 === a && c.class_1 === b) return {c, flip:false};
+    if (c.class_0 === b && c.class_1 === a) return {c, flip:true};
+  }
+  return null;
+}
+function pairsFor(a){
+  return INDEX.contrasts
+    .filter(c => c.class_0 === a || c.class_1 === a)
+    .map(c => (c.class_0 === a ? c.class_1 : c.class_0));
+}
+async function applyPair(){
+  const a = document.getElementById('sideA').value;
+  const b = document.getElementById('sideB').value;
+  const msg = document.getElementById('pairmsg');
+  if (a === b){ msg.textContent = 'pick two different conditions'; return; }
+  const hit = findPair(a, b);
+  if (!hit){
+    msg.textContent = 'not built. ' + a + ' pairs with: ' + (pairsFor(a).join(', ') || 'nothing');
+    return;
+  }
+  msg.textContent = 'loading ...';
+  try {
+    const r = await fetch(hit.c.file);
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    msg.textContent = hit.flip ? 'sides swapped from ' + hit.c.tag : hit.c.tag;
+    load(hit.flip ? flipPayload(d) : d);
+  } catch (e) {
+    msg.textContent = 'could not load ' + hit.c.file +
+      ' (a browser will not fetch alongside a file:// page; serve the directory, ' +
+      'or use the file control)';
+  }
+}
+(async () => {
+  try {
+    const r = await fetch('contrasts_index.json');
+    if (!r.ok) return;
+    INDEX = await r.json();
+    const conds = conditionsOf(INDEX);
+    const A = document.getElementById('sideA'), B = document.getElementById('sideB');
+    for (const c of conds){
+      A.add(new Option(c, c)); B.add(new Option(c, c));
+    }
+    if (D && D.class_names){
+      A.value = D.class_names[0]; B.value = D.class_names[1];
+    }
+    document.getElementById('pairpick').style.display = '';
+    A.addEventListener('change', applyPair);
+    B.addEventListener('change', applyPair);
+  } catch (e) { /* no index reachable: the file control still works */ }
+})();
+
 // ---- snapshot and recording -------------------------------------------------
 // A figure reconstructed from the payload in another tool is not the same thing
 // as what the viewer showed: the dim threshold, the top-confidence filter and the
