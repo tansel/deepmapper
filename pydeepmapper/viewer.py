@@ -400,8 +400,17 @@ _HTML = r"""<!doctype html>
 <html><head><meta charset="utf-8"><title>DeepViewer</title>
 <style>
  body{margin:0;background:#111;color:#ddd;font:13px/1.45 system-ui,sans-serif}
- header{padding:8px 14px;border-bottom:1px solid #333;display:flex;gap:14px;
-        align-items:center;flex-wrap:wrap}
+ header{padding:8px 14px;border-bottom:1px solid #333;display:flex;gap:10px;
+        align-items:center;flex-wrap:wrap;row-gap:8px}
+ /* The controls were one long flat row that wrapped arbitrarily, so related
+    things ended up apart and the eye had nothing to hold on to. They are now
+    labelled clusters with a rule between them, and they wrap as blocks. */
+ .grp{display:flex;gap:7px;align-items:center;padding:2px 12px 2px 0;
+      border-right:1px solid #2c2c2c}
+ .grp:last-of-type{border-right:none}
+ .grp>.gl{color:#666;font-size:10.5px;text-transform:uppercase;
+          letter-spacing:.06em;margin-right:2px}
+ header label{display:flex;gap:5px;align-items:center;white-space:nowrap}
  h1{font-size:15px;margin:0;font-weight:600;margin-right:6px}
  /* A grid, not flex-wrap: panes were different heights because their titles
     wrapped to different line counts, which pushed the last pane out of
@@ -437,8 +446,14 @@ _HTML = r"""<!doctype html>
  #answer .err{color:#e88}
  #answer table{border-collapse:collapse;font-size:12px;margin-top:6px}
  #answer td{padding:2px 10px 2px 0;vertical-align:top}
- #picked table{border-collapse:collapse;font-size:12px}
- #picked td{padding:2px 10px 2px 0;vertical-align:top}
+ /* One row per gene ran off the bottom of the page as soon as a few dozen
+    were picked. A responsive grid keeps them in view without scrolling. */
+ #picked .pk{display:grid;gap:2px 10px;
+             grid-template-columns:repeat(auto-fill, minmax(230px, 1fr))}
+ #picked .pkc{display:flex;gap:6px;align-items:baseline;font-size:12px;
+              padding:2px 6px 2px 2px;border-radius:3px}
+ #picked .pkc:hover{background:#1b1b1b}
+ #picked .num{color:#888;font-variant-numeric:tabular-nums;margin-left:auto}
  #picked .g{color:#9c9;font-weight:600}
  #picked .n{color:#888}
  #picked .ann{color:#7ab;font-size:11.5px}
@@ -449,38 +464,62 @@ _HTML = r"""<!doctype html>
 </style></head><body>
 <header>
   <h1 id="ttl">DeepViewer</h1>
-  <label>file <input type="file" id="file" accept=".json"></label>
-  <span id="pairpick" style="display:none">
-    <label>contrast <select id="sideA" style="min-width:150px"></select></label>
-    <label>vs <select id="sideB" style="min-width:150px"></select></label>
-    <span id="pairmsg" style="color:#a77"></span>
+
+  <span class="grp"><span class="gl">data</span>
+    <label>file <input type="file" id="file" accept=".json"></label>
+    <span id="pairpick" style="display:none">
+      <label><select id="sideA" style="min-width:140px"></select></label>
+      <label>vs <select id="sideB" style="min-width:140px"></select></label>
+      <span id="pairmsg" style="color:#a77;font-size:11.5px"></span>
+    </span>
   </span>
-  <label>find gene <input type="text" id="find" placeholder="e.g. HSPA8"></label>
-  <label>zoom <input type="range" id="zoom" min="1" max="24" step="0.5" value="1"><span id="zv">1x</span></label>
-  <label>dim below <span id="dimwhat">|&#916;|</span> <input type="range" id="thr" min="0" max="100" value="20"><span id="thrv"></span></label>
-  <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"><span id="confv"></span> confidence</label>
-  <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"><span id="spv"></span></label>
-  <label title="ctrl-click or drag to pick several classes; picking all of them is the same as picking none">
-    show <select id="filter" multiple size="1" style="height:26px;min-width:150px"></select></label>
-  <button id="dm-run" style="display:none" title="send the genes currently shown to DeepMapper">run DeepMapper on these</button>
-  <label title="keep only genes whose own AUC separates the classes at least this well, in either direction">
-    AUC &#8805; <input type="range" id="aucmin" min="500" max="1000" value="500" step="5">
-    <span id="aucminv">0.50</span></label>
-  <label>layout <select id="layout">
-    <option value="model">model arrangement</option>
-    <option value="gene">gene order (1D)</option>
-    <option value="auc">sorted by per-gene AUC</option>
-    <option value="delta">sorted by mean difference</option>
-    <option value="cov0">flicker together (from pane 1)</option>
-    <option value="cov1">flicker together (from pane 2)</option>
-    <option value="covd">flicker together (from the difference)</option>
-  </select></label>
-  <button id="play">pause</button>
-  <button id="reset">reset view</button>
-  <button id="clear">clear picks</button>
-  <button id="snap" title="save the panes exactly as they look now, with the settings that produced them, as a PNG">snapshot</button>
-  <button id="rec" title="record the panes while the frames play, as a WebM">record</button>
-  <span style="color:#777">drag a box to zoom · shift-drag to pan · wheel to zoom · click a pixel to pick</span>
+
+  <span class="grp"><span class="gl">show</span>
+    <label>layout <select id="layout">
+      <option value="model">model arrangement</option>
+      <option value="gene">gene order (1D)</option>
+      <option value="auc">sorted by per-gene AUC</option>
+      <option value="delta">sorted by mean difference</option>
+      <option value="cov0">flicker together (from pane 1)</option>
+      <option value="cov1">flicker together (from pane 2)</option>
+      <option value="covd">flicker together (from the difference)</option>
+    </select></label>
+    <label>zoom <input type="range" id="zoom" min="1" max="24" step="0.5" value="1"
+           style="width:90px"><span id="zv">1x</span></label>
+    <label>find <input type="text" id="find" placeholder="e.g. HSPA8" style="width:110px"></label>
+  </span>
+
+  <span class="grp"><span class="gl">filter</span>
+    <label>dim below <span id="dimwhat">|&#916;|</span>
+      <input type="range" id="thr" min="0" max="100" value="20" style="width:90px">
+      <span id="thrv"></span></label>
+    <label>top <input type="range" id="conf" min="5" max="100" step="5" value="100"
+           style="width:70px"><span id="confv"></span></label>
+    <label title="keep only genes whose own AUC separates the classes at least this well, in either direction">
+      AUC &#8805; <input type="range" id="aucmin" min="500" max="1000" value="500" step="5"
+      style="width:70px"><span id="aucminv">0.50</span></label>
+    <label title="ctrl-click or drag to pick several classes; picking all of them is the same as picking none">
+      class <select id="filter" multiple size="1" style="height:26px;min-width:120px"></select></label>
+  </span>
+
+  <span class="grp"><span class="gl">play</span>
+    <button id="play">pause</button>
+    <label>speed <input type="range" id="speed" min="60" max="2000" step="20" value="600"
+           style="width:80px"><span id="spv"></span></label>
+  </span>
+
+  <span class="grp"><span class="gl">export</span>
+    <button id="snap" title="save the panes, the settings that produced them and the picked genes, as a PNG">snapshot</button>
+    <button id="rec" title="record the panes while the frames play, as a WebM">record</button>
+  </span>
+
+  <span class="grp"><span class="gl">reset</span>
+    <button id="reset">view</button>
+    <button id="clear">picks</button>
+    <button id="dm-run" style="display:none" title="send the genes currently shown to DeepMapper">run DeepMapper</button>
+  </span>
+
+  <span style="color:#666;font-size:11.5px;flex-basis:100%">drag a box to zoom · shift-drag to pan · wheel to zoom · click a pixel to pick</span>
 </header>
 <div class="note" id="meta"></div>
 <div class="panes" id="panes"></div>
@@ -968,7 +1007,7 @@ function drawPicks(){
     picks.length + ' picked, ' + picks.filter(p=>p.on).length + ' ticked';
   if (!picks.length){ box.innerHTML=''; return; }
   const ann = D.annotations || {};
-  box.innerHTML = '<table>' + picks.map((p,i) => {
+  box.innerHTML = '<div class="pk">' + picks.map((p,i) => {
     const dv = deltaX ? deltaX[p.idx].toFixed(4)
                       : ((delta[p.idx]-127.5)/127.5*D.delta_max).toFixed(2);
     const av = aucX ? aucX[p.idx].toFixed(3)
@@ -980,10 +1019,10 @@ function drawPicks(){
       bits.unshift('index '+p.idx);
       extra = '<div class="ann">'+bits.join(' · ')+'</div>';
     }
-    return '<tr><td><input type="checkbox" data-i="'+i+'"'+(p.on?' checked':'')+'></td>'+
-           '<td class="g">'+p.name+extra+'</td>'+
-           '<td class="n">&#916; '+dv+'</td><td class="n">AUC '+av+'</td></tr>';
-  }).join('') + '</table>';
+    return '<div class="pkc"><input type="checkbox" data-i="'+i+'"'+(p.on?' checked':'')+'>'+
+           '<span class="g">'+p.name+'</span>'+
+           '<span class="num">&#916;'+dv+'  AUC '+av+'</span>'+extra+'</div>';
+  }).join('') + '</div>';
   box.querySelectorAll('input[type=checkbox]').forEach(cb => {
     cb.addEventListener('change', ev => {
       picks[+ev.target.dataset.i].on = ev.target.checked;
@@ -1544,20 +1583,40 @@ async function applyPair(){
 // layout all change the picture, and none of them is stored in the payload. So
 // the export stamps the settings onto the image. A snapshot is then reproducible
 // by reading its own caption.
-function settingsLine(){
+function settingsLines(){
   const names = {model:'model arrangement', gene:'gene order', auc:'sorted by AUC',
                  delta:'sorted by mean difference', cov0:'flicker, pane 1',
                  cov1:'flicker, pane 2', covd:'flicker, difference'};
   const n = (typeof activeList === 'function') ? activeList().length : 0;
-  return 'dim below ' + thr + '%  ·  top ' + confPct + '% confidence  ·  ' +
-         (names[layout] || layout) + '  ·  ' + n.toLocaleString() + ' genes active' +
-         '  ·  frame ' + frame;
+  const sel = [...document.getElementById('filter').selectedOptions].map(o => o.text);
+  const aucEl = document.getElementById('aucmin');
+  const out = [];
+  out.push((D && D.class_names ? D.class_names[0] + '  vs  ' + D.class_names[1] : '') +
+           (D && D.n_class ? '   (n = ' + D.n_class[0].toLocaleString() + ' and ' +
+            D.n_class[1].toLocaleString() + ')' : ''));
+  out.push('dim below ' + thr + '%  ·  top ' + confPct + '% confidence  ·  AUC ≥ ' +
+           (aucEl ? (+aucEl.value / 1000).toFixed(3) : '0.500') +
+           '  ·  ' + (names[layout] || layout) +
+           (sel.length ? '  ·  classes: ' + sel.join(', ') : '') +
+           '  ·  zoom ' + view.scale.toFixed(1) + 'x');
+  out.push(n.toLocaleString() + ' of ' + (P || 0).toLocaleString() + ' genes active  ·  frame ' +
+           frame + '  ·  ' + new Date().toISOString().slice(0, 19).replace('T', ' '));
+  return out;
 }
 function composite(target){
   const ids = Object.keys(off);
-  const pad = 10, cap = 34, lab = 18;
-  const w = ids.length * (VIEW + pad) + pad;
-  const h = VIEW + pad * 2 + cap + lab;
+  const pad = 10, lab = 18, lineH = 15;
+  const lines = settingsLines();
+  // Picked genes belong on the image. A snapshot that shows the panes but not
+  // which genes were selected records half of what was on screen, and the
+  // selection is usually the reason the snapshot is being taken.
+  const gl = picks.map(p => (p.on ? '✓ ' : '  ') + p.name);
+  const w = Math.max(ids.length * (VIEW + pad) + pad, 560);
+  const colW = 150, cols = Math.max(1, Math.floor((w - 2 * pad) / colW));
+  const glRows = Math.ceil(gl.length / cols);
+  const capH = lines.length * lineH + 10;
+  const pickH = gl.length ? (glRows * 14 + 24) : 0;
+  const h = VIEW + pad * 2 + lab + capH + pickH;
   if (target.width !== w || target.height !== h){ target.width = w; target.height = h; }
   const g = target.getContext('2d');
   g.fillStyle = '#111'; g.fillRect(0, 0, w, h);
@@ -1568,11 +1627,24 @@ function composite(target){
     g.fillText(off[id].spec.title, x, pad);
     g.drawImage(off[id].vis, x, pad + lab);
   });
-  g.fillStyle = '#888'; g.font = '12px system-ui, sans-serif';
-  g.fillText(settingsLine(), pad, pad + lab + VIEW + 8);
-  const ttl = document.getElementById('ttl');
-  g.fillStyle = '#666'; g.font = '11px system-ui, sans-serif';
-  g.fillText((ttl ? ttl.textContent : 'DeepViewer'), pad, pad + lab + VIEW + 24);
+  let y = pad + lab + VIEW + 8;
+  g.font = '12px system-ui, sans-serif';
+  lines.forEach((s, i) => {
+    g.fillStyle = i === 0 ? '#bbb' : '#888';
+    g.fillText(s, pad, y); y += lineH;
+  });
+  if (gl.length){
+    y += 6;
+    g.fillStyle = '#9c9'; g.font = '11px system-ui, sans-serif';
+    g.fillText(picks.length + ' picked, ' + picks.filter(p => p.on).length + ' ticked', pad, y);
+    y += 14;
+    g.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    gl.forEach((s, i) => {
+      const cx = pad + (i % cols) * colW, cy = y + Math.floor(i / cols) * 14;
+      g.fillStyle = s.startsWith('✓') ? '#cdc' : '#777';
+      g.fillText(s.slice(0, 20), cx, cy);
+    });
+  }
   return target;
 }
 function stamp(){
