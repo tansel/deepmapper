@@ -58,7 +58,7 @@ print(linear_baseline.top_genes(ranking, 20))
 from pydeepmapper.config import DeepMapperConfig, BackboneSpec
 from pydeepmapper.runner import run
 
-cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="cnn_small"))
+cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="mlp"))
 findings = run(X, y, cfg, feature_names=genes)
 
 for name, freq, importance in findings.ranking(20):
@@ -103,7 +103,7 @@ python bench/ribosomal_validation.py     # Fig 1, and so on
 - Do not select highly variable genes or run PCA first. That throws away the
   distributed signal DeepMapper exists to recover.
 - Do not use `resnet18` on sparse single-cell data. Its ImageNet stem downsamples
-  hard and destroys the single-pixel gene signal. Use `cnn_small` (the default).
+  hard and destroys the single-pixel gene signal. Use `mlp` (the default), then `linear`.
 - On Apple GPUs set `PYTORCH_ENABLE_MPS_FALLBACK=1` and keep attribution bounded with
   `attribution_samples` and `ig_internal_batch` on large gene sets.
 - Keep runs reproducible by fixing `config.seed`; the arrangements are seeded from it.

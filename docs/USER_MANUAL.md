@@ -78,7 +78,7 @@ X = ...            # (n_cells, n_genes) expression matrix, UNFILTERED (no HVG, n
 y = ...            # integer class labels, shape (n_cells,)
 genes = [...]      # feature names, len == X.shape[1]
 
-cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="cnn_small"))
+cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="mlp"))
 findings = run(X, y, cfg, feature_names=genes)
 
 for name, freq, importance in findings.ranking(20):
@@ -118,7 +118,7 @@ Set `backbone=BackboneSpec(kind=...)`. Valid kinds:
 
 | kind | What it is |
 |---|---|
-| `cnn_small` | tiny 3-conv net. Default. Fast and strong on small pseudo-images |
+| `cnn_small` | tiny 3-conv net. The former default. Underfits sparse pseudo-images |
 | `cnn` | a larger convolutional net |
 | `mlp` | plain multilayer perceptron |
 | `linear` | logistic regression on the full feature set, deterministic, single pass |
@@ -131,7 +131,7 @@ Set `backbone=BackboneSpec(kind=...)`. Valid kinds:
 `in_chans` (1), `pretrained` (False; ImageNet weights do not transfer to
 pseudo-images), and `extra` (a dict passed to the builder).
 
-The image backbones need the `[backbones]` extra. The default `cnn_small` needs only
+The image backbones need the `[backbones]` extra. The default `mlp` needs only
 torch.
 
 ## Reading the results
@@ -307,7 +307,7 @@ python bench/ribosomal_validation.py     # Fig 1, and so on
   is slow. On MPS, set `PYTORCH_ENABLE_MPS_FALLBACK=1`.
 - **Memory.** On large gene sets, keep attribution bounded with `attribution_samples`
   and `ig_internal_batch`. The ResNet ImageNet stem downsamples hard and can destroy
-  single-pixel gene signal, so `cnn_small` is the safe default for sparse data.
+  single-pixel gene signal. On sparse data `mlp` is the default, with `linear` second.
 - **How many passes.** More passes give a more stable ranking. Grow `n_passes` until
   the top-k membership stops changing between two halves of the runs.
 
@@ -323,7 +323,7 @@ deterministic linear baseline first, then runs `pydeepmapper.runner.run`, and re
 
 The skill follows the same honest-analysis rules as this manual: keep every feature,
 run the linear baseline before the CNN, report a finding as a module rather than a
-fixed gene list, default to `cnn_small`, and do not over-read one run. You can invoke
+fixed gene list, default to `mlp`, and do not over-read one run. You can invoke
 it explicitly with `/deepmapper`, or edit the Markdown to add your own datasets and
 defaults. See [Using DeepMapper with Claude](claude-skill.md) for the full page.
 

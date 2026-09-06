@@ -8,18 +8,26 @@ torch / timm are imported lazily inside the builders, so importing this module i
 free and the pure core stays torch-independent. If a backbone is requested without
 its dependency installed, a clear ``BackboneUnavailable`` is raised.
 
-Registry:
-  cnn_small, a tiny 3-conv net. DEFAULT. Small + locality-biased = fast & strong
-                here (the hypothesis the benchmark verifies).
+Registry, in the order to reach for them:
+  mlp, flatten + 1 hidden layer, dense and non-linear with NO convolution. DEFAULT.
+                On sparse single-cell pseudo-images this wins: the signal sits in
+                isolated pixels, so there are no spatial neighbourhoods for a
+                convolution to pool over, and every pixel keeps its own weight.
+  linear, flatten + a single Linear, i.e. logistic regression on the FULL unfiltered
+                feature set, run through the same no-filtering + multi-pass +
+                attribution pipeline. Second choice, and the baseline that shows how
+                much the architecture is contributing.
+  cnn, mid-size 4-block conv net. Third choice. The convolutional backbones were
+                designed for dense feature grids such as epigenetic probe panels,
+                where a dense first layer would be too large to fit. That is a
+                different data shape from a sparse transcriptome, and on the latter
+                they cost accuracy rather than adding any.
+  cnn_small, a tiny 3-conv net. The former default, kept for continuity with earlier
+                runs; it underfits sparse pseudo-images badly.
   resnet18, torchvision ResNet-18 (legacy DeepMapper parity baseline).
   vit_cct, Compact Convolutional Transformer (top ViT pick for pseudo-images).
   timm:<name>, any timm model (e.g. timm:mobilevit_xxs, timm:convnext_nano).
   conv_vae, convolutional VAE for the latent-space option (encoder used as head).
-  linear, flatten + single Linear: logistic regression on the FULL unfiltered
-                feature set, run through the same no-filtering + multi-pass + attribution
-                pipeline. The head-to-head baseline showing the architecture is incidental.
-  mlp, flatten + 1 hidden layer: dense NON-linear baseline with NO convolution,
-                isolating "non-linearity" from "convolution/imagification".
 
 Non-neural classifiers (sklearn LogReg-L1 / random forest / gradient boosting) are NOT
 registered here: integrated-gradients attribution needs a differentiable model, so they

@@ -40,14 +40,14 @@ X = ...            # (n_cells, n_genes) expression matrix, UNFILTERED (no HVG, n
 y = ...            # integer class labels, shape (n_cells,)
 genes = [...]      # feature names, len == X.shape[1]
 
-cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="cnn_small"))
+cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="mlp"))
 findings = run(X, y, cfg, feature_names=genes)
 
 for name, freq, importance in findings.ranking(20):
     print(name, round(freq, 3), round(importance, 4))   # the gene chord, ranked
 ```
 
-Swap the backbone with `BackboneSpec(kind=...)`: `linear`, `mlp`, `cnn_small`
+Swap the backbone with `BackboneSpec(kind=...)`: `mlp` (default), `linear`, `cnn`, `cnn_small`
 (default), `cnn`, `resnet18`, `vit_cct`, `timm:<name>`, or `conv_vae`. For a fast,
 exact linear check:
 

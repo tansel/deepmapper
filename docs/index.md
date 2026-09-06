@@ -24,7 +24,7 @@ pip install "pydeepmapper[all]"     # + io, backbones, de-novo
 from pydeepmapper.config import DeepMapperConfig, BackboneSpec
 from pydeepmapper.runner import run
 
-cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="cnn_small"))
+cfg = DeepMapperConfig(n_passes=3, backbone=BackboneSpec(kind="mlp"))
 findings = run(X, y, cfg, feature_names=genes)   # X unfiltered, y integer labels
 for name, freq, importance in findings.ranking(20):
     print(name, round(freq, 3), round(importance, 4))

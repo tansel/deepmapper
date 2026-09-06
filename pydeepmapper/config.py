@@ -29,7 +29,7 @@ class AugmentConfig:
 class BackboneSpec:
     """Which model sits behind the pseudo-image. CNN <-> ViT <-> autoencoder swap
     happens here and nowhere else (see backbones.build)."""
-    kind: str = "cnn_small"             # cnn_small | resnet18 | vit_cct | timm:<name> | conv_vae
+    kind: str = "mlp"                   # mlp | linear | cnn | cnn_small | resnet18 | vit_cct | timm:<name> | conv_vae
     img_size: int = 0                   # 0 = derive from feature count
     in_chans: int = 1
     pretrained: bool = False            # ImageNet weights don't transfer to pseudo-images

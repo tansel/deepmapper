@@ -41,7 +41,7 @@ dependencies = [
 [project.optional-dependencies]
 # data ingestion from 10x / h5ad
 io = ["anndata>=0.9", "scanpy>=1.9"]
-# extra image backbones (ResNet / ViT / timm); the default cnn_small needs only torch
+# extra image backbones (ResNet / ViT / timm); the default mlp needs only torch
 backbones = ["torchvision>=0.15", "timm>=0.9", "vit-pytorch>=1.6"]
 # de-novo-hybrid ingestion: recover transcripts absent from the reference and fold them in.
 # Python deps only; the external tools (hisat2, Trinity, salmon) install via bioconda, see README.

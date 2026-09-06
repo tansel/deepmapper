@@ -40,7 +40,7 @@ The skill follows the same honest-analysis rules:
   rankings to roughly agree.
 - It reports a finding as a module (a set of interchangeable genes), not a single
   fixed gene list, and it will not over-read a single run.
-- It uses `cnn_small` by default and avoids `resnet18` on sparse single-cell data.
+- It uses `mlp` by default and avoids `resnet18` on sparse single-cell data.
 
 ## Extending the skill
 
