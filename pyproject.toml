@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pydeepmapper"
-version = "1.0.2"
-description = "No-filtering, attribute-back analysis of high-dimensional omics: keep every feature, read it with a configurable backbone over multiple arrangements, and attribute the result to named features ('gene chords')."
+version = "1.1.0"
+description = "Keep every gene and read a cell state as a signed gene set: finds gene chords (individually weak, mixed-direction genes that separate a state together) with donor-grouped evaluation and abundance-matched nulls; imagified backbones and attribution as an optional candidate proposer."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "Apache-2.0" }

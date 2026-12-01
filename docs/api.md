@@ -4,6 +4,10 @@ Generated from the source docstrings. The pure modules (`transform`, `accumulate
 `config`, `earlystop`) import with the standard library only; the heavier modules load
 torch and numpy lazily.
 
+## Gene chords
+
+::: pydeepmapper.chords
+
 ## Configuration
 
 ::: pydeepmapper.config

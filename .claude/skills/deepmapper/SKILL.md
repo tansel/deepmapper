@@ -5,11 +5,13 @@ description: Run a DeepMapper analysis with Claude. Use this when the user wants
 
 # Using DeepMapper
 
-DeepMapper keeps every feature (no HVG selection, no PCA), lays the feature vector
-out as a small pseudo-image, reads it with a configurable backbone over several
-seeded arrangements, and attributes the result back to named features. It surfaces
-gene chords: sets of genes that separate a state together while each one alone looks
-weak.
+DeepMapper keeps every feature (no HVG selection, no PCA) and reads a cell state as a
+signed gene set. Its `chords` module finds gene chords: sets of individually weak genes,
+some rising and some falling, that separate a state once each member's direction is
+applied, evaluated on donors or patients kept out of fitting and against
+abundance-matched null sets. The imagified backbones and attribution are an optional
+candidate proposer; attribution did not choose better genes than a t statistic in the
+paper, so never report an attribution ranking as a result on its own.
 
 Follow this workflow. Read the real signatures in `docs/USER_MANUAL.md` or the API
 reference; do not invent parameters.
@@ -41,7 +43,31 @@ X, y, genes = ds.X, ds.y, ds.var_names
 If the user hands you a plain matrix, use it directly: `X` is `(n_cells, n_genes)`,
 `y` is integer labels, `genes` is the feature names.
 
-## 3. Run a fast linear check first
+## 3. Find and test chords (the main analysis)
+
+```python
+from pydeepmapper.chords import GeneChordDetector
+det = GeneChordDetector(seed=0)                   # bands 201-400, 401-600, 601-800 by |t|
+findings = det.fit(X, y, genes, groups=donor)     # y in {0, 1}; groups = donor, patient or library
+print(findings.summary())
+findings.chords[0].to_text("chord.tsv")           # portable signed gene list
+findings.to_json("chords.json")                   # the record
+```
+
+Always pass `groups=` when a donor, patient or library id exists. The module warns
+when the split runs over cells or when every group carries one label (one library per
+sorted population): in both cases the state cannot be told from the batch, and the
+report must say so. A chord "passes" only when its signed mean beats every
+abundance-matched null set; read `null_matched` before claiming anything about the
+named genes rather than about the reading.
+
+To test a published set, a pathway or a ribosomal family the same way:
+
+```python
+chord = det.test_set(X, y, genes, members, groups=donor, signs=None)   # signs from training split
+```
+
+## 4. Run a fast linear check
 
 The linear backbone is exact, deterministic, and quick. It tells you immediately
 whether the signal is there before spending time on the CNN.
@@ -52,7 +78,7 @@ clf, scaler, ranking = linear_baseline.fit(X, y, feature_names=genes)
 print(linear_baseline.top_genes(ranking, 20))
 ```
 
-## 4. Run DeepMapper and read the chord
+## 5. Optional: propose candidates with the attribution pipeline
 
 ```python
 from pydeepmapper.config import DeepMapperConfig, BackboneSpec
@@ -66,9 +92,11 @@ for name, freq, importance in findings.ranking(20):
 ```
 
 Start with `n_passes=3` for a quick look. For a publishable ranking raise it (10 to
-30) until the top-k membership stops changing between two halves of the runs.
+30) until the top-k membership stops changing between two halves of the runs. Then
+hand the top genes to `det.test_set` on cells the network never saw; that score, not
+the attribution ranking, is the result.
 
-## 5. Interpret honestly
+## 6. Interpret with care
 
 - A feature is trustworthy only when it has BOTH a high selection frequency (picked
   in most passes) and a high median importance.
@@ -79,7 +107,7 @@ Start with `n_passes=3` for a quick look. For a publishable ranking raise it (10
   across seeds is the gene-chord point, not noise.
 - Do not over-read one run. Re-run with more passes or seeds before making a claim.
 
-## 6. Held-out evaluation (when you need a class call)
+## 7. Class calls on cells kept out of fitting
 
 ```python
 from pydeepmapper.evaluate import evaluate

@@ -1,14 +1,15 @@
 # DeepMapper user manual
 
 DeepMapper analyses high-dimensional data (single-cell RNA-seq and other omics)
-without throwing features away. It keeps every feature, lays the feature vector out
-as a small pseudo-image, reads it with a configurable backbone over several feature
-arrangements, and attributes the result back to named features. The features that
-matter only in combination show up as gene chords: sets of genes that separate a
-state together while each one alone looks weak.
+without throwing features away. It keeps every feature and reads a cell state as a
+signed gene set. The `chords` module finds gene chords: sets of individually weak
+genes, some rising and some falling, that separate a state once each member's
+direction is applied, scored on donors, patients or cells kept out of fitting and
+compared with abundance-matched null sets. The imagified backbones and attribution,
+the original DeepMapper pipeline, remain as an optional candidate proposer.
 
-This manual covers installation, the core workflow, configuration, data loading,
-evaluation, attribution, and how to reproduce the analyses.
+This manual covers installation, gene chords, the attribution pipeline and its
+configuration, data loading, evaluation, and how to reproduce the analyses.
 
 ## Contents
 
@@ -18,16 +19,17 @@ evaluation, attribution, and how to reproduce the analyses.
 4. [Configuration](#configuration)
 5. [Backbones](#backbones)
 6. [Reading the results](#reading-the-results)
-7. [The linear baseline](#the-linear-baseline)
-8. [Loading data](#loading-data)
-9. [Held-out evaluation](#held-out-evaluation)
-10. [Attribution](#attribution)
-11. [Early stopping](#early-stopping)
-12. [De-novo transcript recovery (optional)](#de-novo-transcript-recovery-optional)
-13. [Package layout](#package-layout)
-14. [Reproducing the analyses](#reproducing-the-analyses)
-15. [Practical notes](#practical-notes)
-16. [Using DeepMapper with Claude](#using-deepmapper-with-claude)
+7. [Gene chords](#gene-chords)
+8. [The linear baseline](#the-linear-baseline)
+9. [Loading data](#loading-data)
+10. [Held-out evaluation](#held-out-evaluation)
+11. [Attribution](#attribution)
+12. [Early stopping](#early-stopping)
+13. [De-novo transcript recovery (optional)](#de-novo-transcript-recovery-optional)
+14. [Package layout](#package-layout)
+15. [Reproducing the analyses](#reproducing-the-analyses)
+16. [Practical notes](#practical-notes)
+17. [Using DeepMapper with Claude](#using-deepmapper-with-claude)
 
 ## Install
 
@@ -149,6 +151,61 @@ torch.
 
 A feature is worth trusting when it has both a high selection frequency (it is picked
 in most passes) and a high median importance.
+
+## Gene chords
+
+A classical signature is built from genes that are each convincing, read in one
+direction and weighted equally. A gene chord's members are modest on their own, some
+rise in the state and some fall, and the state is read as the mean of each member's
+z-score times its sign. Summed without signs the members partly cancel: when a fraction
+`p` of members move against the majority, an unsigned mean keeps about `1 - 2p` of the
+signed shift. The detector in `pydeepmapper.chords` is linear and needs numpy and
+scikit-learn only.
+
+```python
+from pydeepmapper.chords import GeneChordDetector, score_chord, read_chord_text
+
+det = GeneChordDetector(bands=((201, 400), (401, 600), (601, 800)),
+                        detect_frac=0.05, test_fraction=0.4, n_null=20, seed=0)
+findings = det.fit(X, y, genes, groups=donor)
+print(findings.summary())
+```
+
+What `fit` does, in order:
+
+1. Splits the cells by `groups` (donor, patient or library), scoring `test_fraction`
+   of the groups and using the rest for everything else. Without `groups` the split
+   runs over cells, with a warning. A grouping in which every group carries one label
+   (one library per sorted population) is also warned about: the state and the batch
+   cannot then be told apart.
+2. Keeps genes detected in at least `detect_frac` of training cells and ranks them by
+   Welch |t| on the training split.
+3. Reads each rank band (1-based, inclusive) on the scored split three ways: the
+   unweighted mean of z-scores (in its better orientation), the signed mean with
+   training-split directions (scored as is, so wrong directions fall below 0.5), and a
+   logistic regression fitted on the training split.
+4. Draws `n_null` random gene sets and `n_null` sets matched one to one on mean
+   training expression (`n_bins` quantile bins), each read as a signed mean with
+   training-split directions. A chord `passes` when its signed mean beats every matched
+   draw.
+
+Each `Chord` holds its members (`gene`, `sign`, `t_train`, `auc_test`, `mean_diff_test`),
+the three AUCs, `p_minority`, `predicted_keep` (1 - 2p), `observed_keep`, both nulls
+and `max_member_auc`, the strongest single member, which should stay well below the
+chord. `Chord.to_text(path)` writes the portable form (gene, sign, AUC, mean
+difference) and `read_chord_text` reads it back; `score_chord(X, genes, members, signs)`
+applies a chord to any matrix with no fitting. `ChordFindings.to_json(path)` is the
+record, with the split, the seed and every member.
+
+`det.test_set(X, y, genes, members, groups=donor, signs=None)` reads a named set the
+same way, with directions from the training split or from `signs`.
+
+On the three datasets of the GeneChords paper the module reproduces Table 6 to four
+decimals (`bench/sign_effect_replication.py` in the GeneChords repository is the
+original script). It also adds the matched null that script lacked: on the weakest band
+(ranks 601 to 800) the signed reading of abundance-matched random genes does as well as
+the band itself in the bead-sorted and OneK1K data, so at that depth the result is
+about the signed reading, not about which genes are read.
 
 ## The linear baseline
 

@@ -12,6 +12,8 @@ Layers:
   attribution, per-pixel findings -> per-feature importances        (torch-optional)
   augment, minimal, layout-preserving augmentation policy
   lasso, L1 selection for p >> n with stability selection   (needs sklearn)
+  chords, gene chord detection and testing: signed gene sets read on
+          donors or patients kept out of fitting, with matched nulls   (needs sklearn)
   runner, the iterate-N-accumulate orchestrator (run())        (needs torch)
   config, DeepMapperConfig / BackboneSpec / AugmentConfig
 
@@ -26,4 +28,4 @@ __all__ = ["transform", "accumulate", "config", "augment",
 
 from .config import AugmentConfig, BackboneSpec, DeepMapperConfig  # noqa: E402
 
-__version__ = "0.1.0"
+__version__ = "1.1.0"
