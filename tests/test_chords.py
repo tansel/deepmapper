@@ -129,3 +129,19 @@ def test_rejects_multiclass_and_bad_bands():
         C.GeneChordDetector().fit(X, y + (np.arange(N_CELLS) % 3 == 0), genes, groups=donor)
     with pytest.raises(ValueError, match="rank band"):
         C.GeneChordDetector(bands=((0, 10),))
+
+
+def test_null_exclude_top_removes_markers_from_the_pool():
+    X, y, donor, genes, _ = planted()
+    band = ((N_MARK + 1, N_MARK + N_CHORD),)
+    full = C.GeneChordDetector(bands=band, n_null=5, seed=1).fit(X, y, genes, groups=donor)
+    weak = C.GeneChordDetector(bands=band, n_null=5, seed=1,
+                               null_exclude_top=N_MARK).fit(X, y, genes, groups=donor)
+    assert full.null_exclude_top == 0 and weak.null_exclude_top == N_MARK
+    # the band itself is unchanged; only the null pool differs
+    assert full.chords[0].auc_signed == weak.chords[0].auc_signed
+    assert weak.chords[0].null_matched["n"] == 5
+    # with the markers out of the pool the null cannot lean on them
+    assert weak.chords[0].null_random["mean"] <= full.chords[0].null_random["mean"] + 0.05
+    with pytest.raises(ValueError):
+        C.GeneChordDetector(null_exclude_top=-1)

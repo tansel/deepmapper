@@ -259,6 +259,7 @@ class ChordFindings:
     n_null: int
     chords: List[Chord] = field(default_factory=list)
     version: str = ""
+    null_exclude_top: int = 0
 
     def summary(self) -> str:
         """A plain table of the readings, one chord per line."""
@@ -309,11 +310,15 @@ class GeneChordDetector:
         n_bins: quantile bins of mean training expression used to match null sets.
         seed: seed for the split and the null draws.
         C: inverse regularisation strength of the fitted logistic regression.
+        null_exclude_top: leave this many of the strongest genes by training-split |t| out
+            of the pool the null sets are drawn from. With 0 (the default) a matched draw
+            can contain markers, which makes the null harder to beat. With 200 the null
+            is drawn from genes as weak as the bands themselves.
     """
 
     def __init__(self, bands: Sequence[Tuple[int, int]] = ((201, 400), (401, 600), (601, 800)),
                  detect_frac: float = 0.05, test_fraction: float = 0.4, n_null: int = 20,
-                 n_bins: int = 20, seed: int = 0, C: float = 1.0):
+                 n_bins: int = 20, seed: int = 0, C: float = 1.0, null_exclude_top: int = 0):
         for lo, hi in bands:
             if lo < 1 or hi < lo:
                 raise ValueError(f"bad rank band {lo}-{hi}: bands are 1-based and inclusive")
@@ -324,6 +329,9 @@ class GeneChordDetector:
         self.n_bins = n_bins
         self.seed = seed
         self.C = C
+        if null_exclude_top < 0:
+            raise ValueError("null_exclude_top must be 0 or more")
+        self.null_exclude_top = int(null_exclude_top)
 
     # -- helpers
 
@@ -376,6 +384,9 @@ class GeneChordDetector:
 
         # nulls: same size, training-split signs, signed mean, from eligible non-members
         pool = eligible[~members_mask[eligible]]
+        if self.null_exclude_top:
+            strong = eligible[np.argsort(-np.abs(t[eligible]), kind="stable")][:self.null_exclude_top]
+            pool = np.setdiff1d(pool, strong)
         k = len(cols)
         rand, matched = [], []
         if len(pool) >= k and self.n_null > 0:
@@ -472,7 +483,8 @@ class GeneChordDetector:
         return ChordFindings(split_on=how, n_train=len(tr), n_test=len(te), n_genes=X.shape[1],
                              n_eligible=int(len(eligible)), seed=self.seed,
                              test_fraction=self.test_fraction, detect_frac=self.detect_frac,
-                             n_null=self.n_null, chords=chords, version=__version__)
+                             n_null=self.n_null, chords=chords, version=__version__,
+                             null_exclude_top=self.null_exclude_top)
 
     def test_set(self, X, y, genes: Sequence[str], members: Sequence[str], groups=None,
                  signs: Optional[Sequence[int]] = None) -> Chord:

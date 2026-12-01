@@ -28,4 +28,4 @@ __all__ = ["transform", "accumulate", "config", "augment",
 
 from .config import AugmentConfig, BackboneSpec, DeepMapperConfig  # noqa: E402
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
