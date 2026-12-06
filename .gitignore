@@ -33,3 +33,9 @@ site/
 # with a public remote, one `git add -A` from being published.
 *.key
 !tests/**/*.key
+
+# Downloaded media. A 39 MB webm was committed by accident in August 2026 and
+# carried in the history until it was stripped on 7 December 2026.
+*.webm
+*.mp4
+*.mkv
